@@ -5,9 +5,14 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -19,13 +24,28 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Ensure Android SDK 34 & accept licenses
+        run: |
+          SDK_MGR="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MGR" ]; then
+            yes | "$SDK_MGR" --licenses > /dev/null 2>&1 || true
+            "$SDK_MGR" "platforms;android-34" "build-tools;34.0.0" || true
+          fi
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+          cache-disabled: true
 
       - name: Build Debug APK
-        run: gradle -p android-app assembleDebug --stacktrace --no-daemon
+        run: |
+          gradle -p android-app assembleDebug \
+            --no-daemon \
+            --max-workers=2 \
+            --console=plain \
+            --stacktrace \
+            -Dkotlin.compiler.execution.strategy=in-process
 
       - name: Upload OnyxProPOS APK
         uses: actions/upload-artifact@v4

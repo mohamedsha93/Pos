@@ -6,16 +6,19 @@ import android.view.View
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.onyxpro.pos.data.LocalPosRepository
 import com.onyxpro.pos.databinding.ActivityMainBinding
-import com.onyxpro.pos.network.ApiClient
 import com.onyxpro.pos.network.SessionManager
 import com.onyxpro.pos.util.ImageUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var session: SessionManager
+    private lateinit var repo: LocalPosRepository
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -23,6 +26,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         session = SessionManager(this)
+        repo = LocalPosRepository(this)
         if (!session.isLoggedIn()) {
             goToLogin()
             return
@@ -30,19 +34,19 @@ class MainActivity : AppCompatActivity() {
 
         setupClicks()
         bindHeaderAndCaps()
-        loadBootstrap()
+        loadLocalDashboard()
     }
 
     override fun onResume() {
         super.onResume()
         if (session.isLoggedIn()) {
             bindHeaderAndCaps()
-            loadBootstrap()
+            loadLocalDashboard()
         }
     }
 
     private fun setupClicks() {
-        binding.swipeRefresh.setOnRefreshListener { loadBootstrap() }
+        binding.swipeRefresh.setOnRefreshListener { loadLocalDashboard() }
 
         binding.btnLogout.setOnClickListener {
             session.clearSession()
@@ -82,43 +86,47 @@ class MainActivity : AppCompatActivity() {
 
         binding.tvHeaderStoreName.text = branding?.companyNameAr ?: "أونكس برو ERP"
         binding.tvHeaderUserInfo.text =
-            "${user?.nameAr ?: ""} · وحدة ${branding?.accountingUnit ?: "001"}"
+            "${user?.nameAr ?: ""} · وحدة ${branding?.accountingUnit ?: "99"}"
         ImageUtils.bindStoreLogo(binding.ivHeaderLogo, branding?.companyLogoUrl)
 
+        val isAdmin = user?.id == "1" || user?.userType == "general"
         binding.cardStoreBranding.visibility =
-            if (caps?.canEditBranding == true || user?.id == "1") View.VISIBLE else View.GONE
+            if (caps?.canEditBranding == true || isAdmin) View.VISIBLE else View.GONE
         binding.cardUsers.visibility =
-            if (caps?.canManageUsers == true || user?.id == "1") View.VISIBLE else View.GONE
+            if (caps?.canManageUsers == true || isAdmin) View.VISIBLE else View.GONE
     }
 
-    private fun loadBootstrap() {
+    private fun loadLocalDashboard() {
         binding.swipeRefresh.isRefreshing = true
         lifecycleScope.launch {
             try {
-                val res = ApiClient.create(session).getBootstrap()
-                if (res.code() == 401) {
+                val currentUserId = session.getUser()?.id
+                val data = withContext(Dispatchers.IO) {
+                    val activeUser = currentUserId?.let { repo.getUserById(it) }
+                    val branding = repo.getBranding()
+                    val summary = repo.getDashboardSummary()
+                    Triple(activeUser, branding, summary)
+                }
+                val (activeUser, branding, summary) = data
+                if (activeUser == null || !activeUser.isActive) {
                     session.clearSession()
                     goToLogin()
                     return@launch
                 }
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    val body = res.body()!!
-                    body.branding?.let { session.saveBranding(it) }
-                    bindHeaderAndCaps()
-                    body.summary?.let { s ->
-                        val curr = body.branding?.defaultCurrencyCode ?: "YER"
-                        binding.tvMonthSales.text =
-                            String.format(Locale.US, "%,.2f %s", s.monthTotalSales, curr)
-                        binding.tvNetProfit.text =
-                            String.format(Locale.US, "%,.2f %s", s.monthNetProfit, curr)
-                        binding.tvAlertCount.text = "${s.reorderAlertCount}"
-                        binding.tvInvoicesCount.text = "${s.invoicesCount}"
-                    }
-                }
+                session.saveBranding(branding)
+                bindHeaderAndCaps()
+
+                val curr = branding.defaultCurrencyCode.ifBlank { "YER" }
+                binding.tvMonthSales.text =
+                    String.format(Locale.US, "%,.2f %s", summary.monthTotalSales, curr)
+                binding.tvNetProfit.text =
+                    String.format(Locale.US, "%,.2f %s", summary.monthNetProfit, curr)
+                binding.tvAlertCount.text = "${summary.reorderAlertCount}"
+                binding.tvInvoicesCount.text = "${summary.invoicesCount}"
             } catch (e: Exception) {
                 Toast.makeText(
                     this@MainActivity,
-                    "تعذر تحديث البيانات من السيرفر",
+                    "تعذر تحديث البيانات المحلية",
                     Toast.LENGTH_SHORT
                 ).show()
             } finally {

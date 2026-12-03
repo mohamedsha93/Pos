@@ -6,16 +6,20 @@ import android.view.View
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
+import com.onyxpro.pos.data.LocalPosRepository
 import com.onyxpro.pos.databinding.ActivitySplashBinding
-import com.onyxpro.pos.network.ApiClient
+import com.onyxpro.pos.model.StoreBranding
 import com.onyxpro.pos.network.SessionManager
 import com.onyxpro.pos.util.ImageUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SplashActivity : AppCompatActivity() {
     private lateinit var binding: ActivitySplashBinding
     private lateinit var session: SessionManager
+    private lateinit var repo: LocalPosRepository
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -24,32 +28,27 @@ class SplashActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         session = SessionManager(this)
-        bindCachedBranding()
+        repo = LocalPosRepository(this)
+        session.getBranding()?.let { bindBrandingUi(it) }
 
         lifecycleScope.launch {
-            runCatching {
-                val api = ApiClient.create(session)
-                val res = api.getBranding()
-                if (res.isSuccessful) {
-                    res.body()?.branding?.let { branding ->
-                        session.saveBranding(branding)
-                        binding.tvSplashTitle.text = branding.companyNameAr
-                        if (branding.companyTaglineAr.isNotBlank()) {
-                            binding.tvSplashSubtitle.text = branding.companyTaglineAr
-                        }
-                        if (branding.companyLogoUrl.isNotBlank()) {
-                            ImageUtils.bindStoreLogo(binding.ivSplashLogo, branding.companyLogoUrl)
-                            if (binding.ivSplashLogo.visibility == View.VISIBLE) {
-                                binding.tvSplashFallbackBadge.visibility = View.GONE
-                            }
-                        }
-                    }
-                }
+            val branding = withContext(Dispatchers.IO) {
+                repo.getBranding()
+            }
+            session.saveBranding(branding)
+            bindBrandingUi(branding)
+
+            delay(950)
+
+            val loggedInValid = withContext(Dispatchers.IO) {
+                val u = session.getUser()
+                session.isLoggedIn() && u != null && (repo.getUserById(u.id)?.isActive == true)
+            }
+            if (!loggedInValid) {
+                session.clearSession()
             }
 
-            delay(1100)
-
-            val nextIntent = if (session.isLoggedIn()) {
+            val nextIntent = if (loggedInValid) {
                 Intent(this@SplashActivity, MainActivity::class.java)
             } else {
                 Intent(this@SplashActivity, LoginActivity::class.java)
@@ -59,15 +58,13 @@ class SplashActivity : AppCompatActivity() {
         }
     }
 
-    private fun bindCachedBranding() {
-        val cached = session.getBranding() ?: return
-        binding.tvSplashTitle.text = cached.companyNameAr
-        if (cached.companyTaglineAr.isNotBlank()) {
-            binding.tvSplashSubtitle.text = cached.companyTaglineAr
+    private fun bindBrandingUi(branding: StoreBranding) {
+        binding.tvSplashTitle.text = branding.companyNameAr
+        if (branding.companyTaglineAr.isNotBlank()) {
+            binding.tvSplashSubtitle.text = branding.companyTaglineAr
         }
-        ImageUtils.bindStoreLogo(binding.ivSplashLogo, cached.companyLogoUrl)
-        if (binding.ivSplashLogo.visibility == View.VISIBLE) {
-            binding.tvSplashFallbackBadge.visibility = View.GONE
-        }
+        ImageUtils.bindStoreLogo(binding.ivSplashLogo, branding.companyLogoUrl)
+        binding.tvSplashFallbackBadge.visibility =
+            if (binding.ivSplashLogo.visibility == View.VISIBLE) View.GONE else View.VISIBLE
     }
 }

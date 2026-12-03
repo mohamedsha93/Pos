@@ -6,17 +6,21 @@ import android.view.View
 import android.widget.ArrayAdapter
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.onyxpro.pos.data.LocalPosRepository
+import com.onyxpro.pos.data.RepoResult
 import com.onyxpro.pos.databinding.ActivityLoginBinding
 import com.onyxpro.pos.model.BranchDto
-import com.onyxpro.pos.model.LoginRequest
-import com.onyxpro.pos.network.ApiClient
+import com.onyxpro.pos.model.StoreBranding
 import com.onyxpro.pos.network.SessionManager
 import com.onyxpro.pos.util.ImageUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class LoginActivity : AppCompatActivity() {
     private lateinit var binding: ActivityLoginBinding
     private lateinit var session: SessionManager
+    private lateinit var repo: LocalPosRepository
     private var branches: List<BranchDto> = listOf(BranchDto("1", "المركز الرئيسي", "Main Branch"))
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,17 +29,25 @@ class LoginActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         session = SessionManager(this)
-        binding.etServerUrl.setText(session.getBaseUrl())
-        bindBranding()
-        fetchServerBranding()
+        repo = LocalPosRepository(this)
+        loadLocalBranding()
 
         binding.btnLogin.setOnClickListener {
             performLogin()
         }
     }
 
-    private fun bindBranding() {
-        val b = session.getBranding() ?: return
+    private fun loadLocalBranding() {
+        lifecycleScope.launch {
+            val branding = withContext(Dispatchers.IO) {
+                repo.getBranding()
+            }
+            session.saveBranding(branding)
+            bindBranding(branding)
+        }
+    }
+
+    private fun bindBranding(b: StoreBranding) {
         binding.tvLoginStoreName.text = b.companyNameAr
         if (b.companyTaglineAr.isNotBlank()) {
             binding.tvLoginTagline.text = b.companyTaglineAr
@@ -47,34 +59,12 @@ class LoginActivity : AppCompatActivity() {
         if (b.branches.isNotEmpty()) {
             branches = b.branches
         }
-        setupBranchSpinner()
-    }
-
-    private fun setupBranchSpinner() {
         val labels = branches.map { "${it.id} - ${it.nameAr}" }
         binding.spinnerBranch.adapter =
             ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
     }
 
-    private fun fetchServerBranding() {
-        lifecycleScope.launch {
-            runCatching {
-                val res = ApiClient.create(session).getBranding()
-                if (res.isSuccessful) {
-                    res.body()?.branding?.let {
-                        session.saveBranding(it)
-                        bindBranding()
-                    }
-                }
-            }
-        }
-    }
-
     private fun performLogin() {
-        val serverUrl = binding.etServerUrl.text?.toString()?.trim().orEmpty()
-        if (serverUrl.isNotEmpty()) {
-            session.setBaseUrl(serverUrl)
-        }
         val unit = binding.etUnit.text?.toString()?.trim().orEmpty()
         val userId = binding.etUserId.text?.toString()?.trim().orEmpty()
         val password = binding.etPassword.text?.toString().orEmpty()
@@ -92,28 +82,28 @@ class LoginActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                val api = ApiClient.create(session)
-                val res = api.login(LoginRequest(unit, userId, password, branchId))
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    val body = res.body()!!
-                    session.saveAuth(
-                        token = body.token,
-                        user = body.user!!,
-                        branding = body.branding,
-                        capabilities = body.capabilities,
-                        language = "ar"
-                    )
-                    startActivity(Intent(this@LoginActivity, MainActivity::class.java))
-                    finish()
-                } else {
-                    val msg = ApiClient.extractErrorMessage(
-                        res.errorBody()?.string(),
-                        "فشل تسجيل الدخول، تأكد من البيانات"
-                    )
-                    showError(msg)
+                val result = withContext(Dispatchers.IO) {
+                    repo.login(unit, userId, password, branchId)
+                }
+                when (result) {
+                    is RepoResult.Success -> {
+                        val body = result.data
+                        session.saveAuth(
+                            token = body.token,
+                            user = body.user!!,
+                            branding = body.branding,
+                            capabilities = body.capabilities,
+                            language = "ar"
+                        )
+                        startActivity(Intent(this@LoginActivity, MainActivity::class.java))
+                        finish()
+                    }
+                    is RepoResult.Error -> {
+                        showError(result.message)
+                    }
                 }
             } catch (e: Exception) {
-                showError("تعذر الاتصال بالسيرفر: ${e.localizedMessage ?: "خطأ شبكة"}")
+                showError("تعذر تسجيل الدخول: ${e.localizedMessage ?: "خطأ في قاعدة البيانات"}")
             } finally {
                 binding.progressLogin.visibility = View.GONE
                 binding.btnLogin.isEnabled = true

@@ -1,6 +1,7 @@
 package com.onyxpro.pos.ui
 
 import android.os.Bundle
+import android.text.InputType
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
@@ -13,23 +14,28 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.onyxpro.pos.data.LocalPosRepository
+import com.onyxpro.pos.data.RepoResult
 import com.onyxpro.pos.databinding.ActivityUsersBinding
 import com.onyxpro.pos.databinding.ItemUserRowBinding
 import com.onyxpro.pos.model.CreateUserRequest
 import com.onyxpro.pos.model.UserDto
-import com.onyxpro.pos.network.ApiClient
 import com.onyxpro.pos.network.SessionManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class UsersActivity : AppCompatActivity() {
     private lateinit var binding: ActivityUsersBinding
     private lateinit var session: SessionManager
+    private lateinit var repo: LocalPosRepository
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityUsersBinding.inflate(layoutInflater)
         setContentView(binding.root)
         session = SessionManager(this)
+        repo = LocalPosRepository(this)
 
         binding.btnBack.setOnClickListener { finish() }
         binding.rvUsers.layoutManager = LinearLayoutManager(this)
@@ -40,10 +46,15 @@ class UsersActivity : AppCompatActivity() {
 
     private fun loadUsers() {
         lifecycleScope.launch {
-            runCatching {
-                val res = ApiClient.create(session).getUsers()
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    binding.rvUsers.adapter = UsersAdapter(res.body()!!.users)
+            val result = withContext(Dispatchers.IO) {
+                repo.getUsers(session.getUser())
+            }
+            when (result) {
+                is RepoResult.Success -> {
+                    binding.rvUsers.adapter = UsersAdapter(result.data)
+                }
+                is RepoResult.Error -> {
+                    Toast.makeText(this@UsersActivity, result.message, Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -56,7 +67,10 @@ class UsersActivity : AppCompatActivity() {
         }
         val etId = EditText(this).apply { hint = "رقم المستخدم (اتركه فارغاً للترقيم التلقائي)" }
         val etName = EditText(this).apply { hint = "الاسم بالعربي" }
-        val etPassword = EditText(this).apply { hint = "كلمة السر" }
+        val etPassword = EditText(this).apply {
+            hint = "كلمة السر"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
         val spRole = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@UsersActivity,
@@ -80,15 +94,20 @@ class UsersActivity : AppCompatActivity() {
                 val customId = etId.text.toString().trim().ifEmpty { null }
 
                 lifecycleScope.launch {
-                    val res = ApiClient.create(session).createUser(
-                        CreateUserRequest(customId, name, name, pwd, role)
-                    )
-                    if (res.isSuccessful && res.body()?.ok == true) {
-                        Toast.makeText(this@UsersActivity, "تم إنشاء المستخدم بنجاح", Toast.LENGTH_SHORT).show()
-                        loadUsers()
-                    } else {
-                        val msg = ApiClient.extractErrorMessage(res.errorBody()?.string(), "تعذر إضافة المستخدم")
-                        Toast.makeText(this@UsersActivity, msg, Toast.LENGTH_LONG).show()
+                    val result = withContext(Dispatchers.IO) {
+                        repo.createUser(
+                            session.getUser(),
+                            CreateUserRequest(customId, name, name, pwd, role)
+                        )
+                    }
+                    when (result) {
+                        is RepoResult.Success -> {
+                            Toast.makeText(this@UsersActivity, "تم إنشاء المستخدم بنجاح", Toast.LENGTH_SHORT).show()
+                            loadUsers()
+                        }
+                        is RepoResult.Error -> {
+                            Toast.makeText(this@UsersActivity, result.message, Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }

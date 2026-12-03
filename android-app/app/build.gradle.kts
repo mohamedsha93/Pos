@@ -11,14 +11,8 @@ android {
         applicationId = "com.onyxpro.pos"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "2.0.0"
-
-        buildConfigField(
-            "String",
-            "DEFAULT_BASE_URL",
-            "\"https://ais-pre-nsgri5x5mrlfof5aq6oodu-167878997298.europe-west2.run.app\""
-        )
+        versionCode = 2
+        versionName = "2.1.0-offline"
     }
 
     buildTypes {
@@ -56,9 +50,5 @@ dependencies {
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-
-    implementation("com.squareup.retrofit2:retrofit:2.11.0")
-    implementation("com.squareup.retrofit2:converter-gson:2.11.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
+    implementation("com.google.code.gson:gson:2.11.0")
 }

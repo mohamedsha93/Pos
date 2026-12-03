@@ -1,29 +1,36 @@
 package com.onyxpro.pos.ui
 
 import android.os.Bundle
+import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.EditText
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.onyxpro.pos.data.LocalPosRepository
+import com.onyxpro.pos.data.RepoResult
 import com.onyxpro.pos.databinding.ActivityPosInvoiceBinding
 import com.onyxpro.pos.databinding.ItemCartLineBinding
 import com.onyxpro.pos.databinding.ItemPickerRowBinding
 import com.onyxpro.pos.model.*
-import com.onyxpro.pos.network.ApiClient
 import com.onyxpro.pos.network.SessionManager
 import com.onyxpro.pos.util.NativeReceiptPrinter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
-import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 class PosInvoiceActivity : AppCompatActivity() {
     private lateinit var binding: ActivityPosInvoiceBinding
     private lateinit var session: SessionManager
+    private lateinit var repo: LocalPosRepository
     private var allItems: List<ItemDto> = emptyList()
     private var customers: List<CustomerDto> = emptyList()
     private val cartLines = mutableListOf<CartLineUi>()
@@ -40,6 +47,7 @@ class PosInvoiceActivity : AppCompatActivity() {
         binding = ActivityPosInvoiceBinding.inflate(layoutInflater)
         setContentView(binding.root)
         session = SessionManager(this)
+        repo = LocalPosRepository(this)
 
         binding.btnBack.setOnClickListener { finish() }
         binding.rvItemPicker.layoutManager = LinearLayoutManager(this)
@@ -65,12 +73,12 @@ class PosInvoiceActivity : AppCompatActivity() {
     private fun loadItems(query: String?) {
         lifecycleScope.launch {
             try {
-                val res = ApiClient.create(session).getItems(query)
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    allItems = res.body()!!.items
-                    binding.rvItemPicker.adapter = PickerAdapter(allItems) { item ->
-                        addToCart(item)
-                    }
+                val res = withContext(Dispatchers.IO) {
+                    repo.getItems(query)
+                }
+                allItems = res.items
+                binding.rvItemPicker.adapter = PickerAdapter(allItems) { item ->
+                    addToCart(item)
                 }
             } catch (_: Exception) {
                 Toast.makeText(this@PosInvoiceActivity, "خطأ في تحميل الأصناف", Toast.LENGTH_SHORT).show()
@@ -81,19 +89,21 @@ class PosInvoiceActivity : AppCompatActivity() {
     private fun loadCustomers() {
         lifecycleScope.launch {
             runCatching {
-                val res = ApiClient.create(session).getCustomers()
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    customers = res.body()!!.customers
-                    val names = listOf("عميل نقدي عام") + customers.map { "${it.id} - ${it.nameAr}" }
-                    binding.spinnerCustomer.adapter = ArrayAdapter(
-                        this@PosInvoiceActivity,
-                        android.R.layout.simple_spinner_dropdown_item,
-                        names
-                    )
+                val list = withContext(Dispatchers.IO) {
+                    repo.getCustomers()
                 }
+                customers = list
+                val names = listOf("عميل نقدي عام") + customers.map { "${it.id} - ${it.nameAr}" }
+                binding.spinnerCustomer.adapter = ArrayAdapter(
+                    this@PosInvoiceActivity,
+                    android.R.layout.simple_spinner_dropdown_item,
+                    names
+                )
             }
         }
     }
+
+    private fun round3(v: Double): Double = (v * 1000.0).roundToLong() / 1000.0
 
     private fun addToCart(item: ItemDto) {
         val unit = item.units.firstOrNull() ?: return
@@ -101,20 +111,45 @@ class PosInvoiceActivity : AppCompatActivity() {
         val step = if (item.isWeighted || unit.unitId.equals("KG", true)) 0.25 else 1.0
         val existing = cartLines.find { it.item.id == item.id && it.unit.unitId == unit.unitId }
         if (existing != null) {
-            existing.qty = ((existing.qty + step) * 1000.0).roundToInt() / 1000.0
+            existing.qty = round3(existing.qty + step)
         } else {
             cartLines.add(CartLineUi(item, unit, price, step))
         }
         refreshCart()
     }
 
+    private fun showEditQtyDialog(idx: Int) {
+        if (idx !in cartLines.indices) return
+        val line = cartLines[idx]
+        val etQty = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(String.format(Locale.US, "%.3f", line.qty).trimEnd('0').trimEnd('.'))
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("تعديل الكمية: ${line.item.nameAr}")
+            .setView(etQty)
+            .setPositiveButton("تطبيق") { _, _ ->
+                val entered = round3(etQty.text?.toString()?.toDoubleOrNull() ?: 0.0)
+                if (entered <= 0.0) {
+                    cartLines.removeAt(idx)
+                } else {
+                    line.qty = entered
+                }
+                refreshCart()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
     private fun refreshCart() {
         binding.rvCartLines.adapter = CartAdapter(
             lines = cartLines,
             onDelta = { idx, delta ->
+                if (idx !in cartLines.indices) return@CartAdapter
                 val line = cartLines[idx]
                 val step = if (line.item.isWeighted || line.unit.unitId.equals("KG", true)) 0.25 else 1.0
-                val next = ((line.qty + delta * step) * 1000.0).roundToInt() / 1000.0
+                val next = round3(line.qty + delta * step)
                 if (next <= 0.0) {
                     cartLines.removeAt(idx)
                 } else {
@@ -122,7 +157,9 @@ class PosInvoiceActivity : AppCompatActivity() {
                 }
                 refreshCart()
             },
+            onEditQty = { idx -> showEditQtyDialog(idx) },
             onRemove = { idx ->
+                if (idx !in cartLines.indices) return@CartAdapter
                 cartLines.removeAt(idx)
                 refreshCart()
             }
@@ -161,30 +198,38 @@ class PosInvoiceActivity : AppCompatActivity() {
                     paymentMethod = method,
                     customerId = customerId
                 )
-                val res = ApiClient.create(session).createInvoice(req)
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    val savedInv = res.body()!!.invoice!!
-                    Toast.makeText(
-                        this@PosInvoiceActivity,
-                        "تم حفظ الفاتورة رقم ${savedInv.invoiceNo} وخصم المخزون",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    cartLines.clear()
-                    refreshCart()
-                    loadItems(binding.etSearchItem.text?.toString()?.trim())
-                    if (autoPrint) {
-                        NativeReceiptPrinter.printSalesInvoice(
+                val result = withContext(Dispatchers.IO) {
+                    repo.createInvoice(session.getUser(), req)
+                }
+                when (result) {
+                    is RepoResult.Success -> {
+                        val savedInv = result.data
+                        Toast.makeText(
                             this@PosInvoiceActivity,
-                            session.getBranding(),
-                            savedInv
-                        )
+                            "تم حفظ الفاتورة رقم ${savedInv.invoiceNo} وخصم المخزون محلياً",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        cartLines.clear()
+                        refreshCart()
+                        loadItems(binding.etSearchItem.text?.toString()?.trim())
+                        if (autoPrint) {
+                            NativeReceiptPrinter.printSalesInvoice(
+                                this@PosInvoiceActivity,
+                                session.getBranding(),
+                                savedInv
+                            )
+                        }
                     }
-                } else {
-                    val msg = ApiClient.extractErrorMessage(res.errorBody()?.string(), "تعذر حفظ الفاتورة")
-                    Toast.makeText(this@PosInvoiceActivity, msg, Toast.LENGTH_LONG).show()
+                    is RepoResult.Error -> {
+                        Toast.makeText(this@PosInvoiceActivity, result.message, Toast.LENGTH_LONG).show()
+                    }
                 }
             } catch (e: Exception) {
-                Toast.makeText(this@PosInvoiceActivity, "خطأ شبكة: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this@PosInvoiceActivity,
+                    "خطأ في الحفظ المحلي: ${e.localizedMessage}",
+                    Toast.LENGTH_SHORT
+                ).show()
             } finally {
                 binding.progressPos.visibility = View.GONE
                 binding.btnSaveAndPrint.isEnabled = true
@@ -208,16 +253,21 @@ class PosInvoiceActivity : AppCompatActivity() {
             val it = items[position]
             val u = it.units.firstOrNull()
             val price = u?.prices?.get("1") ?: 0.0
+            val stockText = String.format(Locale.US, "%.3f", it.totalStock).trimEnd('0').trimEnd('.')
             holder.b.tvPickerName.text = it.nameAr
             holder.b.tvPickerMeta.text =
-                "السعر: ${String.format(Locale.US, "%,.2f", price)} · الرصيد: ${String.format(Locale.US, "%.2f", it.totalStock)} (${u?.unitNameAr ?: ""})"
-            holder.b.btnAddItem.setOnClickListener { _ -> onAdd(it) }
+                "السعر: ${String.format(Locale.US, "%,.2f", price)} · الرصيد: $stockText (${u?.unitNameAr ?: ""})"
+            holder.b.btnAddItem.setOnClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) onAdd(items[pos])
+            }
         }
     }
 
     private class CartAdapter(
         private val lines: List<CartLineUi>,
         private val onDelta: (Int, Int) -> Unit,
+        private val onEditQty: (Int) -> Unit,
         private val onRemove: (Int) -> Unit
     ) : RecyclerView.Adapter<CartAdapter.VH>() {
         class VH(val b: ItemCartLineBinding) : RecyclerView.ViewHolder(b.root)
@@ -231,11 +281,24 @@ class PosInvoiceActivity : AppCompatActivity() {
             val line = lines[position]
             holder.b.tvCartItemName.text = "${line.item.nameAr} (${line.unit.unitNameAr})"
             holder.b.tvCartUnitPrice.text = "سعر الوحدة: ${String.format(Locale.US, "%,.2f", line.unitPrice)}"
-            holder.b.tvCartQty.text = String.format(Locale.US, "%.2f", line.qty).trimEnd('0').trimEnd('.')
+            holder.b.tvCartQty.text = String.format(Locale.US, "%.3f", line.qty).trimEnd('0').trimEnd('.')
             holder.b.tvCartLineNet.text = String.format(Locale.US, "%,.2f", line.qty * line.unitPrice)
-            holder.b.btnQtyPlus.setOnClickListener { onDelta(holder.bindingAdapterPosition, 1) }
-            holder.b.btnQtyMinus.setOnClickListener { onDelta(holder.bindingAdapterPosition, -1) }
-            holder.b.btnRemoveLine.setOnClickListener { onRemove(holder.bindingAdapterPosition) }
+            holder.b.tvCartQty.setOnClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) onEditQty(pos)
+            }
+            holder.b.btnQtyPlus.setOnClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) onDelta(pos, 1)
+            }
+            holder.b.btnQtyMinus.setOnClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) onDelta(pos, -1)
+            }
+            holder.b.btnRemoveLine.setOnClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) onRemove(pos)
+            }
         }
     }
 }

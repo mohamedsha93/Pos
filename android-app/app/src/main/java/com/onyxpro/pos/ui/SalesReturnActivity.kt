@@ -9,18 +9,22 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.onyxpro.pos.data.LocalPosRepository
+import com.onyxpro.pos.data.RepoResult
 import com.onyxpro.pos.databinding.ActivitySalesReturnBinding
 import com.onyxpro.pos.databinding.ItemInvoiceRowBinding
 import com.onyxpro.pos.model.*
-import com.onyxpro.pos.network.ApiClient
 import com.onyxpro.pos.network.SessionManager
 import com.onyxpro.pos.util.NativeReceiptPrinter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class SalesReturnActivity : AppCompatActivity() {
     private lateinit var binding: ActivitySalesReturnBinding
     private lateinit var session: SessionManager
+    private lateinit var repo: LocalPosRepository
     private var items: List<ItemDto> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -28,6 +32,7 @@ class SalesReturnActivity : AppCompatActivity() {
         binding = ActivitySalesReturnBinding.inflate(layoutInflater)
         setContentView(binding.root)
         session = SessionManager(this)
+        repo = LocalPosRepository(this)
 
         binding.btnBack.setOnClickListener { finish() }
         binding.rvReturns.layoutManager = LinearLayoutManager(this)
@@ -46,26 +51,22 @@ class SalesReturnActivity : AppCompatActivity() {
     private fun loadData() {
         lifecycleScope.launch {
             runCatching {
-                val api = ApiClient.create(session)
-                val itemsRes = api.getItems()
-                if (itemsRes.isSuccessful && itemsRes.body()?.ok == true) {
-                    items = itemsRes.body()!!.items
-                    val labels = items.map { "${it.id} - ${it.nameAr}" }
-                    binding.spinnerReturnItem.adapter = ArrayAdapter(
-                        this@SalesReturnActivity,
-                        android.R.layout.simple_spinner_dropdown_item,
-                        labels
-                    )
+                val (itemsList, returnsList) = withContext(Dispatchers.IO) {
+                    repo.getItems().items to repo.getReturns()
                 }
-                val retRes = api.getReturns()
-                if (retRes.isSuccessful && retRes.body()?.ok == true) {
-                    binding.rvReturns.adapter = ReturnsAdapter(retRes.body()!!.returns) { ret ->
-                        NativeReceiptPrinter.printSalesReturn(
-                            this@SalesReturnActivity,
-                            session.getBranding(),
-                            ret
-                        )
-                    }
+                items = itemsList
+                val labels = items.map { "${it.id} - ${it.nameAr}" }
+                binding.spinnerReturnItem.adapter = ArrayAdapter(
+                    this@SalesReturnActivity,
+                    android.R.layout.simple_spinner_dropdown_item,
+                    labels
+                )
+                binding.rvReturns.adapter = ReturnsAdapter(returnsList) { ret ->
+                    NativeReceiptPrinter.printSalesReturn(
+                        this@SalesReturnActivity,
+                        session.getBranding(),
+                        ret
+                    )
                 }
             }
         }
@@ -90,36 +91,43 @@ class SalesReturnActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                val res = ApiClient.create(session).createReturn(
-                    CreateReturnRequest(
-                        originalInvoiceNo = origNo,
-                        paymentMethod = method,
-                        customerId = null,
-                        notes = notes,
-                        lines = listOf(CreateInvoiceLineRequest(item.id, unitId, qty))
-                    )
-                )
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    val savedRet = res.body()!!.salesReturn!!
-                    Toast.makeText(
-                        this@SalesReturnActivity,
-                        "تم حفظ المردود ${savedRet.returnNo} وإعادة الكمية للمخزون",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    loadData()
-                    if (autoPrint) {
-                        NativeReceiptPrinter.printSalesReturn(
-                            this@SalesReturnActivity,
-                            session.getBranding(),
-                            savedRet
+                val result = withContext(Dispatchers.IO) {
+                    repo.createReturn(
+                        session.getUser(),
+                        CreateReturnRequest(
+                            originalInvoiceNo = origNo,
+                            paymentMethod = method,
+                            customerId = null,
+                            notes = notes,
+                            lines = listOf(CreateInvoiceLineRequest(item.id, unitId, qty))
                         )
+                    )
+                }
+                when (result) {
+                    is RepoResult.Success -> {
+                        val savedRet = result.data
+                        Toast.makeText(
+                            this@SalesReturnActivity,
+                            "تم حفظ المردود ${savedRet.returnNo} وإعادة الكمية للمخزون",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        binding.etReturnQty.setText("")
+                        binding.etReturnNotes.setText("")
+                        loadData()
+                        if (autoPrint) {
+                            NativeReceiptPrinter.printSalesReturn(
+                                this@SalesReturnActivity,
+                                session.getBranding(),
+                                savedRet
+                            )
+                        }
                     }
-                } else {
-                    val msg = ApiClient.extractErrorMessage(res.errorBody()?.string(), "تعذر حفظ المردود")
-                    Toast.makeText(this@SalesReturnActivity, msg, Toast.LENGTH_LONG).show()
+                    is RepoResult.Error -> {
+                        Toast.makeText(this@SalesReturnActivity, result.message, Toast.LENGTH_LONG).show()
+                    }
                 }
             } catch (e: Exception) {
-                Toast.makeText(this@SalesReturnActivity, "خطأ شبكة", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@SalesReturnActivity, "تعذر حفظ المردود محلياً", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -140,7 +148,10 @@ class SalesReturnActivity : AppCompatActivity() {
             holder.b.tvDocNo.text = r.returnNo
             holder.b.tvDocMeta.text = "${r.date} · ${r.userName}"
             holder.b.tvDocTotal.text = String.format(Locale.US, "%,.2f %s", r.netTotal, r.currencyCode)
-            holder.b.btnPrintDoc.setOnClickListener { onPrint(r) }
+            holder.b.btnPrintDoc.setOnClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) onPrint(list[pos])
+            }
         }
     }
 }

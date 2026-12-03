@@ -1,20 +1,25 @@
 package com.onyxpro.pos.ui
 
 import android.os.Bundle
+import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.onyxpro.pos.data.LocalPosRepository
+import com.onyxpro.pos.data.RepoResult
 import com.onyxpro.pos.databinding.ActivityStoreBrandingBinding
 import com.onyxpro.pos.model.UpdateBrandingRequest
-import com.onyxpro.pos.network.ApiClient
 import com.onyxpro.pos.network.SessionManager
 import com.onyxpro.pos.util.ImageUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class StoreBrandingActivity : AppCompatActivity() {
     private lateinit var binding: ActivityStoreBrandingBinding
     private lateinit var session: SessionManager
+    private lateinit var repo: LocalPosRepository
     private var logoDataUrl: String = ""
 
     private val pickImageLauncher =
@@ -35,17 +40,20 @@ class StoreBrandingActivity : AppCompatActivity() {
         binding = ActivityStoreBrandingBinding.inflate(layoutInflater)
         setContentView(binding.root)
         session = SessionManager(this)
+        repo = LocalPosRepository(this)
 
         binding.btnBack.setOnClickListener { finish() }
 
-        session.getBranding()?.let { b ->
-            logoDataUrl = b.companyLogoUrl
-            binding.etNameAr.setText(b.companyNameAr)
-            binding.etNameEn.setText(b.companyNameEn)
-            binding.etTaglineAr.setText(b.companyTaglineAr)
-            binding.etTaxNo.setText(b.companyTaxNumber)
-            binding.etPhone.setText(b.companyPhone)
-            binding.etAddress.setText(b.companyAddress)
+        lifecycleScope.launch {
+            val branding = withContext(Dispatchers.IO) { repo.getBranding() }
+            session.saveBranding(branding)
+            logoDataUrl = branding.companyLogoUrl
+            binding.etNameAr.setText(branding.companyNameAr)
+            binding.etNameEn.setText(branding.companyNameEn)
+            binding.etTaglineAr.setText(branding.companyTaglineAr)
+            binding.etTaxNo.setText(branding.companyTaxNumber)
+            binding.etPhone.setText(branding.companyPhone)
+            binding.etAddress.setText(branding.companyAddress)
             ImageUtils.bindStoreLogo(binding.ivBrandingPreview, logoDataUrl)
         }
 
@@ -55,6 +63,7 @@ class StoreBrandingActivity : AppCompatActivity() {
         binding.btnClearLogo.setOnClickListener {
             logoDataUrl = ""
             binding.ivBrandingPreview.setImageDrawable(null)
+            binding.ivBrandingPreview.visibility = View.GONE
         }
         binding.btnSaveBranding.setOnClickListener { saveBranding() }
     }
@@ -68,32 +77,37 @@ class StoreBrandingActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                val res = ApiClient.create(session).updateBranding(
-                    UpdateBrandingRequest(
-                        companyNameAr = nameAr,
-                        companyNameEn = binding.etNameEn.text.toString().trim(),
-                        companyLogoUrl = logoDataUrl,
-                        companyTaglineAr = binding.etTaglineAr.text.toString().trim(),
-                        companyTaglineEn = binding.etTaglineAr.text.toString().trim(),
-                        companyTaxNumber = binding.etTaxNo.text.toString().trim(),
-                        companyPhone = binding.etPhone.text.toString().trim(),
-                        companyAddress = binding.etAddress.text.toString().trim()
+                val result = withContext(Dispatchers.IO) {
+                    repo.updateBranding(
+                        session.getUser(),
+                        UpdateBrandingRequest(
+                            companyNameAr = nameAr,
+                            companyNameEn = binding.etNameEn.text.toString().trim(),
+                            companyLogoUrl = logoDataUrl,
+                            companyTaglineAr = binding.etTaglineAr.text.toString().trim(),
+                            companyTaglineEn = binding.etTaglineAr.text.toString().trim(),
+                            companyTaxNumber = binding.etTaxNo.text.toString().trim(),
+                            companyPhone = binding.etPhone.text.toString().trim(),
+                            companyAddress = binding.etAddress.text.toString().trim()
+                        )
                     )
-                )
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    res.body()?.branding?.let { session.saveBranding(it) }
-                    Toast.makeText(
-                        this@StoreBrandingActivity,
-                        "تم حفظ اسم المؤسسة والشعار ومزامنتها",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    finish()
-                } else {
-                    val msg = ApiClient.extractErrorMessage(res.errorBody()?.string(), "تعذر حفظ الهوية")
-                    Toast.makeText(this@StoreBrandingActivity, msg, Toast.LENGTH_LONG).show()
+                }
+                when (result) {
+                    is RepoResult.Success -> {
+                        session.saveBranding(result.data)
+                        Toast.makeText(
+                            this@StoreBrandingActivity,
+                            "تم حفظ اسم المؤسسة والشعار محلياً",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        finish()
+                    }
+                    is RepoResult.Error -> {
+                        Toast.makeText(this@StoreBrandingActivity, result.message, Toast.LENGTH_LONG).show()
+                    }
                 }
             } catch (e: Exception) {
-                Toast.makeText(this@StoreBrandingActivity, "خطأ شبكة", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@StoreBrandingActivity, "تعذر حفظ بيانات المؤسسة", Toast.LENGTH_SHORT).show()
             }
         }
     }

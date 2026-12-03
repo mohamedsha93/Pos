@@ -11,17 +11,21 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.onyxpro.pos.data.LocalPosRepository
+import com.onyxpro.pos.data.RepoResult
 import com.onyxpro.pos.databinding.ActivityReportsExpensesBinding
 import com.onyxpro.pos.databinding.ItemExpenseRowBinding
 import com.onyxpro.pos.model.*
-import com.onyxpro.pos.network.ApiClient
 import com.onyxpro.pos.network.SessionManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class ReportsExpensesActivity : AppCompatActivity() {
     private lateinit var binding: ActivityReportsExpensesBinding
     private lateinit var session: SessionManager
+    private lateinit var repo: LocalPosRepository
     private var expenseAccounts: List<AccountDto> = emptyList()
     private var sourceAccounts: List<SourceAccountDto> = emptyList()
     private val periods = listOf("today", "week", "month", "year")
@@ -31,6 +35,9 @@ class ReportsExpensesActivity : AppCompatActivity() {
         binding = ActivityReportsExpensesBinding.inflate(layoutInflater)
         setContentView(binding.root)
         session = SessionManager(this)
+        repo = LocalPosRepository(this)
+        expenseAccounts = repo.getExpenseAccounts()
+        sourceAccounts = repo.getSourceAccounts()
 
         binding.btnBack.setOnClickListener { finish() }
         binding.rvExpenses.layoutManager = LinearLayoutManager(this)
@@ -57,21 +64,20 @@ class ReportsExpensesActivity : AppCompatActivity() {
     private fun loadReport(period: String) {
         lifecycleScope.launch {
             runCatching {
-                val res = ApiClient.create(session).getRevenueReport(period, "ar")
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    val rev = res.body()!!.revenue ?: return@runCatching
-                    val curr = session.getBranding()?.defaultCurrencyCode ?: "YER"
-                    binding.tvRepSales.text =
-                        "إجمالي المبيعات (${rev.invoiceCount}): ${String.format(Locale.US, "%,.2f %s", rev.totalSales, curr)}"
-                    binding.tvRepReturns.text =
-                        "إجمالي المرتجعات (${rev.returnCount}): ${String.format(Locale.US, "%,.2f %s", rev.totalReturns, curr)}"
-                    binding.tvRepNetRev.text =
-                        "صافي الإيرادات: ${String.format(Locale.US, "%,.2f %s", rev.netRevenueInclVat, curr)}"
-                    binding.tvRepExpenses.text =
-                        "المخروجات والمرتبات (${rev.expenseCount}): ${String.format(Locale.US, "%,.2f %s", rev.expensesTotal, curr)}"
-                    binding.tvRepNetProfit.text =
-                        "صافي الربح المحاسبي: ${String.format(Locale.US, "%,.2f %s", rev.netProfit, curr)}"
+                val rev = withContext(Dispatchers.IO) {
+                    repo.getRevenueReport(period)
                 }
+                val curr = session.getBranding()?.defaultCurrencyCode ?: "YER"
+                binding.tvRepSales.text =
+                    "إجمالي المبيعات (${rev.invoiceCount}): ${String.format(Locale.US, "%,.2f %s", rev.totalSales, curr)}"
+                binding.tvRepReturns.text =
+                    "إجمالي المرتجعات (${rev.returnCount}): ${String.format(Locale.US, "%,.2f %s", rev.totalReturns, curr)}"
+                binding.tvRepNetRev.text =
+                    "صافي الإيرادات: ${String.format(Locale.US, "%,.2f %s", rev.netRevenueInclVat, curr)}"
+                binding.tvRepExpenses.text =
+                    "المخروجات والمرتبات (${rev.expenseCount}): ${String.format(Locale.US, "%,.2f %s", rev.expensesTotal, curr)}"
+                binding.tvRepNetProfit.text =
+                    "صافي الربح المحاسبي: ${String.format(Locale.US, "%,.2f %s", rev.netProfit, curr)}"
             }
         }
     }
@@ -79,13 +85,10 @@ class ReportsExpensesActivity : AppCompatActivity() {
     private fun loadExpenses() {
         lifecycleScope.launch {
             runCatching {
-                val res = ApiClient.create(session).getExpenses()
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    val body = res.body()!!
-                    expenseAccounts = body.expenseAccounts
-                    sourceAccounts = body.sourceAccounts
-                    binding.rvExpenses.adapter = ExpAdapter(body.vouchers)
+                val vouchers = withContext(Dispatchers.IO) {
+                    repo.getExpenses()
                 }
+                binding.rvExpenses.adapter = ExpAdapter(vouchers)
             }
         }
     }
@@ -127,28 +130,33 @@ class ReportsExpensesActivity : AppCompatActivity() {
                 val curr = session.getBranding()?.defaultCurrencyCode ?: "YER"
 
                 lifecycleScope.launch {
-                    val res = ApiClient.create(session).createExpense(
-                        CreateExpenseRequest(
-                            expenseAccountCode = expAcct,
-                            beneficiaryName = etBeneficiary.text.toString().trim(),
-                            paymentMethod = "cash",
-                            sourceAccountCode = srcAcct,
-                            currencyCode = curr,
-                            amount = amount,
-                            description = etDesc.text.toString().trim()
+                    val result = withContext(Dispatchers.IO) {
+                        repo.createExpense(
+                            session.getUser(),
+                            CreateExpenseRequest(
+                                expenseAccountCode = expAcct,
+                                beneficiaryName = etBeneficiary.text.toString().trim(),
+                                paymentMethod = "cash",
+                                sourceAccountCode = srcAcct,
+                                currencyCode = curr,
+                                amount = amount,
+                                description = etDesc.text.toString().trim()
+                            )
                         )
-                    )
-                    if (res.isSuccessful && res.body()?.ok == true) {
-                        Toast.makeText(
-                            this@ReportsExpensesActivity,
-                            "تم قيد سند الصرف رقم ${res.body()!!.voucher?.voucherNo}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        loadExpenses()
-                        loadReport(periods.getOrElse(binding.spinnerPeriod.selectedItemPosition) { "month" })
-                    } else {
-                        val msg = ApiClient.extractErrorMessage(res.errorBody()?.string(), "تعذر حفظ سند الصرف")
-                        Toast.makeText(this@ReportsExpensesActivity, msg, Toast.LENGTH_LONG).show()
+                    }
+                    when (result) {
+                        is RepoResult.Success -> {
+                            Toast.makeText(
+                                this@ReportsExpensesActivity,
+                                "تم قيد سند الصرف رقم ${result.data.voucherNo}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            loadExpenses()
+                            loadReport(periods.getOrElse(binding.spinnerPeriod.selectedItemPosition) { "month" })
+                        }
+                        is RepoResult.Error -> {
+                            Toast.makeText(this@ReportsExpensesActivity, result.message, Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }

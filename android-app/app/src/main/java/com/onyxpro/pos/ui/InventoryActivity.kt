@@ -17,24 +17,26 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.onyxpro.pos.R
+import com.onyxpro.pos.data.LocalPosRepository
+import com.onyxpro.pos.data.RepoResult
 import com.onyxpro.pos.databinding.ActivityInventoryBinding
 import com.onyxpro.pos.databinding.ItemInventoryRowBinding
 import com.onyxpro.pos.model.*
-import com.onyxpro.pos.network.ApiClient
-import com.onyxpro.pos.network.SessionManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class InventoryActivity : AppCompatActivity() {
     private lateinit var binding: ActivityInventoryBinding
-    private lateinit var session: SessionManager
+    private lateinit var repo: LocalPosRepository
     private var allItems: List<ItemDto> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityInventoryBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        session = SessionManager(this)
+        repo = LocalPosRepository(this)
 
         binding.btnBack.setOnClickListener { finish() }
         binding.rvInventory.layoutManager = LinearLayoutManager(this)
@@ -53,15 +55,14 @@ class InventoryActivity : AppCompatActivity() {
     private fun loadInventory() {
         lifecycleScope.launch {
             try {
-                val res = ApiClient.create(session).getItems()
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    val body = res.body()!!
-                    allItems = body.items
-                    val alerts = body.alerts
-                    binding.tvInventoryStats.text =
-                        "الأصناف: ${allItems.size} · تحت حد الطلب: ${alerts?.lowStockCount ?: 0} · نافد: ${alerts?.outOfStockCount ?: 0}"
-                    renderFiltered()
+                val res = withContext(Dispatchers.IO) {
+                    repo.getItems()
                 }
+                allItems = res.items
+                val alerts = res.alerts
+                binding.tvInventoryStats.text =
+                    "الأصناف: ${allItems.size} · تحت حد الطلب: ${alerts?.lowStockCount ?: 0} · نافد: ${alerts?.outOfStockCount ?: 0}"
+                renderFiltered()
             } catch (_: Exception) {
                 Toast.makeText(this@InventoryActivity, "تعذر تحميل المخزون", Toast.LENGTH_SHORT).show()
             }
@@ -119,33 +120,51 @@ class InventoryActivity : AppCompatActivity() {
                 val qty = etQty.text.toString().toDoubleOrNull() ?: 0.0
                 val reorder = etReorder.text.toString().toDoubleOrNull() ?: 10.0
                 val unitName = etUnit.text.toString().trim().ifEmpty { "حبة" }
-                lifecycleScope.launch {
-                    val res = ApiClient.create(session).createItem(
-                        CreateItemRequest(
-                            id = null,
-                            nameAr = name,
-                            nameEn = name,
-                            cost = cost,
-                            retailPrice = price,
-                            unitNameAr = unitName,
-                            factor = 1.0,
-                            barcode = null,
-                            initialStock = qty,
-                            reorderLevel = reorder,
-                            isWeighted = cbWeighted.isChecked
-                        )
-                    )
-                    if (res.isSuccessful && res.body()?.ok == true) {
-                        Toast.makeText(this@InventoryActivity, "تم حفظ الصنف بنجاح", Toast.LENGTH_SHORT).show()
-                        loadInventory()
-                    } else {
-                        val msg = ApiClient.extractErrorMessage(res.errorBody()?.string(), "تعذر إضافة الصنف")
-                        Toast.makeText(this@InventoryActivity, msg, Toast.LENGTH_LONG).show()
-                    }
-                }
+                val req = CreateItemRequest(
+                    id = null,
+                    nameAr = name,
+                    nameEn = name,
+                    cost = cost,
+                    retailPrice = price,
+                    unitNameAr = unitName,
+                    factor = 1.0,
+                    barcode = null,
+                    initialStock = qty,
+                    reorderLevel = reorder,
+                    isWeighted = cbWeighted.isChecked
+                )
+                saveItemRequest(req)
             }
             .setNegativeButton("إلغاء", null)
             .show()
+    }
+
+    private fun saveItemRequest(req: CreateItemRequest) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                repo.createItem(req)
+            }
+            when (result) {
+                is RepoResult.Success -> {
+                    Toast.makeText(this@InventoryActivity, "تم حفظ الصنف بنجاح", Toast.LENGTH_SHORT).show()
+                    loadInventory()
+                }
+                is RepoResult.Error -> {
+                    if (!req.allowBelowCost && result.message.contains("أقل من تكلفة الوحدة")) {
+                        AlertDialog.Builder(this@InventoryActivity)
+                            .setTitle("تنبيه تسعير")
+                            .setMessage(result.message)
+                            .setPositiveButton("تأكيد الحفظ رغم ذلك") { _, _ ->
+                                saveItemRequest(req.copy(allowBelowCost = true))
+                            }
+                            .setNegativeButton("تراجع", null)
+                            .show()
+                    } else {
+                        Toast.makeText(this@InventoryActivity, result.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
     }
 
     private fun showEditItemDialog(item: ItemDto) {
@@ -166,7 +185,7 @@ class InventoryActivity : AppCompatActivity() {
         val etStock = EditText(this).apply {
             hint = "الرصيد الحالي"
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-            setText(item.totalStock.toString())
+            setText(String.format(Locale.US, "%.3f", item.totalStock).trimEnd('0').trimEnd('.'))
         }
         val etReorder = EditText(this).apply {
             hint = "حد الطلب"
@@ -180,22 +199,26 @@ class InventoryActivity : AppCompatActivity() {
             .setView(box)
             .setPositiveButton("تحديث") { _, _ ->
                 lifecycleScope.launch {
-                    val res = ApiClient.create(session).updateItem(
-                        item.id,
-                        UpdateItemRequest(
-                            newCost = etCost.text.toString().toDoubleOrNull(),
-                            newRetailPrice = etPrice.text.toString().toDoubleOrNull(),
-                            newWarehouseStock = etStock.text.toString().toDoubleOrNull(),
-                            newReorderLevel = etReorder.text.toString().toDoubleOrNull(),
-                            reason = "تحديث من تطبيق الأندرويد"
+                    val result = withContext(Dispatchers.IO) {
+                        repo.updateItem(
+                            item.id,
+                            UpdateItemRequest(
+                                newCost = etCost.text.toString().toDoubleOrNull(),
+                                newRetailPrice = etPrice.text.toString().toDoubleOrNull(),
+                                newWarehouseStock = etStock.text.toString().toDoubleOrNull(),
+                                newReorderLevel = etReorder.text.toString().toDoubleOrNull(),
+                                reason = "تحديث محلي من تطبيق الأندرويد"
+                            )
                         )
-                    )
-                    if (res.isSuccessful && res.body()?.ok == true) {
-                        Toast.makeText(this@InventoryActivity, "تم تحديث الصنف", Toast.LENGTH_SHORT).show()
-                        loadInventory()
-                    } else {
-                        val msg = ApiClient.extractErrorMessage(res.errorBody()?.string(), "فشل التحديث")
-                        Toast.makeText(this@InventoryActivity, msg, Toast.LENGTH_LONG).show()
+                    }
+                    when (result) {
+                        is RepoResult.Success -> {
+                            Toast.makeText(this@InventoryActivity, "تم تحديث الصنف", Toast.LENGTH_SHORT).show()
+                            loadInventory()
+                        }
+                        is RepoResult.Error -> {
+                            Toast.makeText(this@InventoryActivity, result.message, Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }
@@ -217,18 +240,22 @@ class InventoryActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: VH, position: Int) {
             val it = list[position]
             val price = it.units.firstOrNull()?.prices?.get("1") ?: 0.0
+            val stockText = String.format(Locale.US, "%.3f", it.totalStock).trimEnd('0').trimEnd('.')
             holder.b.tvInvItemName.text = "${it.id} - ${it.nameAr}"
             holder.b.tvInvItemDetails.text =
                 "التكلفة: ${String.format(Locale.US, "%,.2f", it.cost)} · التجزئة: ${String.format(Locale.US, "%,.2f", price)}"
             holder.b.tvInvStockBadge.text =
-                "الرصيد: ${String.format(Locale.US, "%.2f", it.totalStock)} (حد الطلب: ${it.reorderLevel})"
+                "الرصيد: $stockText (حد الطلب: ${it.reorderLevel})"
             val colorRes = when (it.stockStatus) {
                 "out" -> R.color.rose_700
                 "reorder" -> R.color.amber_700
                 else -> R.color.emerald_700
             }
             holder.b.tvInvStockBadge.setTextColor(ContextCompat.getColor(holder.itemView.context, colorRes))
-            holder.b.btnEditStockCost.setOnClickListener { _ -> onEdit(it) }
+            holder.b.btnEditStockCost.setOnClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) onEdit(list[pos])
+            }
         }
     }
 }

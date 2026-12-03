@@ -10,19 +10,22 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.onyxpro.pos.data.LocalPosRepository
 import com.onyxpro.pos.databinding.ActivityInvoicesBinding
 import com.onyxpro.pos.databinding.ItemInvoiceRowBinding
 import com.onyxpro.pos.model.SalesInvoiceDto
 import com.onyxpro.pos.model.SalesReturnDto
-import com.onyxpro.pos.network.ApiClient
 import com.onyxpro.pos.network.SessionManager
 import com.onyxpro.pos.util.NativeReceiptPrinter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class InvoicesActivity : AppCompatActivity() {
     private lateinit var binding: ActivityInvoicesBinding
     private lateinit var session: SessionManager
+    private lateinit var repo: LocalPosRepository
     private var showReturns = false
     private var invoices: List<SalesInvoiceDto> = emptyList()
     private var returns: List<SalesReturnDto> = emptyList()
@@ -32,6 +35,7 @@ class InvoicesActivity : AppCompatActivity() {
         binding = ActivityInvoicesBinding.inflate(layoutInflater)
         setContentView(binding.root)
         session = SessionManager(this)
+        repo = LocalPosRepository(this)
 
         binding.btnBack.setOnClickListener { finish() }
         binding.rvInvoices.layoutManager = LinearLayoutManager(this)
@@ -58,15 +62,11 @@ class InvoicesActivity : AppCompatActivity() {
     private fun loadDocs() {
         lifecycleScope.launch {
             try {
-                val api = ApiClient.create(session)
-                val invRes = api.getInvoices()
-                if (invRes.isSuccessful && invRes.body()?.ok == true) {
-                    invoices = invRes.body()!!.invoices
+                val (invList, retList) = withContext(Dispatchers.IO) {
+                    repo.getInvoices() to repo.getReturns()
                 }
-                val retRes = api.getReturns()
-                if (retRes.isSuccessful && retRes.body()?.ok == true) {
-                    returns = retRes.body()!!.returns
-                }
+                invoices = invList
+                returns = retList
                 renderList()
             } catch (_: Exception) {
                 Toast.makeText(this@InvoicesActivity, "تعذر تحميل الفواتير", Toast.LENGTH_SHORT).show()
@@ -113,7 +113,10 @@ class InvoicesActivity : AppCompatActivity() {
             holder.b.tvDocNo.text = "فاتورة #${inv.invoiceNo}"
             holder.b.tvDocMeta.text = "${inv.date} ${inv.time} · ${inv.payment?.customerName ?: "عميل نقدي"}"
             holder.b.tvDocTotal.text = String.format(Locale.US, "%,.2f %s", inv.netTotal, inv.currencyCode)
-            holder.b.btnPrintDoc.setOnClickListener { onPrint(inv) }
+            holder.b.btnPrintDoc.setOnClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) onPrint(list[pos])
+            }
         }
     }
 
@@ -133,7 +136,10 @@ class InvoicesActivity : AppCompatActivity() {
             holder.b.tvDocNo.text = "مردود #${ret.returnNo}"
             holder.b.tvDocMeta.text = "${ret.date} ${ret.time} · ${ret.customerName ?: "عميل نقدي"}"
             holder.b.tvDocTotal.text = String.format(Locale.US, "%,.2f %s", ret.netTotal, ret.currencyCode)
-            holder.b.btnPrintDoc.setOnClickListener { onPrint(ret) }
+            holder.b.btnPrintDoc.setOnClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) onPrint(list[pos])
+            }
         }
     }
 }

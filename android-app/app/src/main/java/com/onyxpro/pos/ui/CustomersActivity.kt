@@ -4,34 +4,39 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.LayoutInflater
 import android.view.ViewGroup
+import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Spinner
-import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.onyxpro.pos.data.LocalPosRepository
+import com.onyxpro.pos.data.RepoResult
 import com.onyxpro.pos.databinding.ActivityCustomersBinding
 import com.onyxpro.pos.databinding.ItemCustomerRowBinding
 import com.onyxpro.pos.model.CustomerDto
 import com.onyxpro.pos.model.CustomerMutationRequest
-import com.onyxpro.pos.network.ApiClient
 import com.onyxpro.pos.network.SessionManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class CustomersActivity : AppCompatActivity() {
     private lateinit var binding: ActivityCustomersBinding
     private lateinit var session: SessionManager
+    private lateinit var repo: LocalPosRepository
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityCustomersBinding.inflate(layoutInflater)
         setContentView(binding.root)
         session = SessionManager(this)
+        repo = LocalPosRepository(this)
 
         binding.btnBack.setOnClickListener { finish() }
         binding.rvCustomers.layoutManager = LinearLayoutManager(this)
@@ -43,11 +48,11 @@ class CustomersActivity : AppCompatActivity() {
     private fun loadCustomers() {
         lifecycleScope.launch {
             runCatching {
-                val res = ApiClient.create(session).getCustomers()
-                if (res.isSuccessful && res.body()?.ok == true) {
-                    binding.rvCustomers.adapter = CustAdapter(res.body()!!.customers) { cust ->
-                        showCustomerDialog(cust)
-                    }
+                val list = withContext(Dispatchers.IO) {
+                    repo.getCustomers()
+                }
+                binding.rvCustomers.adapter = CustAdapter(list) { cust ->
+                    showCustomerDialog(cust)
                 }
             }
         }
@@ -98,18 +103,21 @@ class CustomersActivity : AppCompatActivity() {
                 val req = CustomerMutationRequest(name, name, mobile, type, limit, addr)
 
                 lifecycleScope.launch {
-                    val api = ApiClient.create(session)
-                    val res = if (existing == null) {
-                        api.createCustomer(req)
-                    } else {
-                        api.updateCustomer(existing.id, req)
+                    val result = withContext(Dispatchers.IO) {
+                        if (existing == null) {
+                            repo.createCustomer(req)
+                        } else {
+                            repo.updateCustomer(session.getUser(), existing.id, req)
+                        }
                     }
-                    if (res.isSuccessful && res.body()?.ok == true) {
-                        Toast.makeText(this@CustomersActivity, "تم حفظ بيانات العميل", Toast.LENGTH_SHORT).show()
-                        loadCustomers()
-                    } else {
-                        val msg = ApiClient.extractErrorMessage(res.errorBody()?.string(), "تعذر حفظ العميل")
-                        Toast.makeText(this@CustomersActivity, msg, Toast.LENGTH_LONG).show()
+                    when (result) {
+                        is RepoResult.Success -> {
+                            Toast.makeText(this@CustomersActivity, "تم حفظ بيانات العميل", Toast.LENGTH_SHORT).show()
+                            loadCustomers()
+                        }
+                        is RepoResult.Error -> {
+                            Toast.makeText(this@CustomersActivity, result.message, Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }
@@ -133,7 +141,10 @@ class CustomersActivity : AppCompatActivity() {
             holder.b.tvCustName.text = "${c.id} - ${c.nameAr}"
             holder.b.tvCustMeta.text =
                 "هاتف: ${c.mobile.ifEmpty { "-" }} · الرصيد: ${String.format(Locale.US, "%,.2f", c.currentBalance)}"
-            holder.b.btnEditCustomer.setOnClickListener { onEdit(c) }
+            holder.b.btnEditCustomer.setOnClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) onEdit(list[pos])
+            }
         }
     }
 }

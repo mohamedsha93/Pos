@@ -3,7 +3,6 @@ package com.onyxpro.pos.network
 import android.content.Context
 import android.content.SharedPreferences
 import com.google.gson.Gson
-import com.onyxpro.pos.BuildConfig
 import com.onyxpro.pos.model.StoreBranding
 import com.onyxpro.pos.model.UserCapabilities
 import com.onyxpro.pos.model.UserDto
@@ -12,22 +11,6 @@ class SessionManager(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("onyx_pos_session", Context.MODE_PRIVATE)
     private val gson = Gson()
-
-    fun getBaseUrl(): String {
-        val saved = prefs.getString(KEY_BASE_URL, null)?.trim()
-        return if (!saved.isNullOrEmpty() && (saved.startsWith("https://") || saved.startsWith("http://"))) {
-            saved.trimEnd('/')
-        } else {
-            BuildConfig.DEFAULT_BASE_URL.trimEnd('/')
-        }
-    }
-
-    fun setBaseUrl(url: String) {
-        val clean = url.trim().trimEnd('/')
-        if (clean.startsWith("https://") || clean.startsWith("http://")) {
-            prefs.edit().putString(KEY_BASE_URL, clean).apply()
-        }
-    }
 
     fun saveAuth(
         token: String,
@@ -79,7 +62,6 @@ class SessionManager(context: Context) {
     }
 
     companion object {
-        private const val KEY_BASE_URL = "base_url"
         private const val KEY_TOKEN = "auth_token"
         private const val KEY_USER = "auth_user"
         private const val KEY_BRANDING = "store_branding"
