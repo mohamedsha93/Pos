@@ -5,11 +5,15 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -22,6 +26,7 @@ import com.onyxpro.pos.data.RepoResult
 import com.onyxpro.pos.databinding.ActivityInventoryBinding
 import com.onyxpro.pos.databinding.ItemInventoryRowBinding
 import com.onyxpro.pos.model.*
+import com.onyxpro.pos.util.ImageUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -31,6 +36,24 @@ class InventoryActivity : AppCompatActivity() {
     private lateinit var binding: ActivityInventoryBinding
     private lateinit var repo: LocalPosRepository
     private var allItems: List<ItemDto> = emptyList()
+
+    private var activeImagePreview: ImageView? = null
+    private var activePickedImageUrl: String = ""
+
+    private val pickItemPhotoLauncher =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) {
+                val encoded = ImageUtils.uriToResizedPngDataUrl(this, uri, maxDim = 360)
+                if (encoded != null) {
+                    activePickedImageUrl = encoded
+                    activeImagePreview?.let { img ->
+                        ImageUtils.bindStoreLogo(img, encoded)
+                    }
+                } else {
+                    Toast.makeText(this, "تعذر قراءة الصورة المختارة", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,11 +102,47 @@ class InventoryActivity : AppCompatActivity() {
         }
     }
 
+    private fun buildPhotoPickerSection(initialUrl: String): LinearLayout {
+        activePickedImageUrl = initialUrl
+        val section = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 8, 0, 12)
+        }
+        val ivPreview = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(120, 120)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(ContextCompat.getColor(context, R.color.slate_100))
+        }
+        activeImagePreview = ivPreview
+        if (initialUrl.isNotBlank()) {
+            ImageUtils.bindStoreLogo(ivPreview, initialUrl)
+        } else {
+            ivPreview.visibility = View.GONE
+        }
+        val btnPick = Button(this).apply {
+            text = "اختيار صورة"
+            setOnClickListener { pickItemPhotoLauncher.launch("image/*") }
+        }
+        val btnClear = Button(this).apply {
+            text = "حذف"
+            setOnClickListener {
+                activePickedImageUrl = ""
+                ivPreview.setImageDrawable(null)
+                ivPreview.visibility = View.GONE
+            }
+        }
+        section.addView(ivPreview)
+        section.addView(btnPick)
+        section.addView(btnClear)
+        return section
+    }
+
     private fun showAddItemDialog() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(40, 20, 40, 10)
         }
+        val photoSection = buildPhotoPickerSection("")
         val etName = EditText(this).apply { hint = "اسم الصنف بالعربي" }
         val etUnit = EditText(this).apply { hint = "اسم الوحدة (مثلاً: كيلو جرام أو حبة)"; setText("كيلو جرام") }
         val etCost = EditText(this).apply {
@@ -108,6 +167,7 @@ class InventoryActivity : AppCompatActivity() {
             text = "صنف موزون (بالكيلو جرام)"
             isChecked = true
         }
+        box.addView(photoSection)
         listOf(etName, etUnit, etCost, etPrice, etQty, etReorder, cbWeighted).forEach { box.addView(it) }
 
         AlertDialog.Builder(this)
@@ -131,7 +191,8 @@ class InventoryActivity : AppCompatActivity() {
                     barcode = null,
                     initialStock = qty,
                     reorderLevel = reorder,
-                    isWeighted = cbWeighted.isChecked
+                    isWeighted = cbWeighted.isChecked,
+                    imageUrl = activePickedImageUrl
                 )
                 saveItemRequest(req)
             }
@@ -172,6 +233,7 @@ class InventoryActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(40, 20, 40, 10)
         }
+        val photoSection = buildPhotoPickerSection(item.imageUrl)
         val etCost = EditText(this).apply {
             hint = "التكلفة"
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
@@ -192,6 +254,7 @@ class InventoryActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             setText(item.reorderLevel.toString())
         }
+        box.addView(photoSection)
         listOf(etCost, etPrice, etStock, etReorder).forEach { box.addView(it) }
 
         AlertDialog.Builder(this)
@@ -207,6 +270,7 @@ class InventoryActivity : AppCompatActivity() {
                                 newRetailPrice = etPrice.text.toString().toDoubleOrNull(),
                                 newWarehouseStock = etStock.text.toString().toDoubleOrNull(),
                                 newReorderLevel = etReorder.text.toString().toDoubleOrNull(),
+                                newImageUrl = activePickedImageUrl,
                                 reason = "تحديث محلي من تطبيق الأندرويد"
                             )
                         )
@@ -241,6 +305,16 @@ class InventoryActivity : AppCompatActivity() {
             val it = list[position]
             val price = it.units.firstOrNull()?.prices?.get("1") ?: 0.0
             val stockText = String.format(Locale.US, "%.3f", it.totalStock).trimEnd('0').trimEnd('.')
+
+            val bmp = ImageUtils.decodeLogoBitmap(it.imageUrl)
+            if (bmp != null) {
+                holder.b.ivInvThumb.setImageBitmap(bmp)
+                holder.b.ivInvThumb.visibility = View.VISIBLE
+            } else {
+                holder.b.ivInvThumb.setImageDrawable(null)
+                holder.b.ivInvThumb.visibility = View.VISIBLE
+            }
+
             holder.b.tvInvItemName.text = "${it.id} - ${it.nameAr}"
             holder.b.tvInvItemDetails.text =
                 "التكلفة: ${String.format(Locale.US, "%,.2f", it.cost)} · التجزئة: ${String.format(Locale.US, "%,.2f", price)}"

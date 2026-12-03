@@ -1970,9 +1970,9 @@ export const PosInvoiceScreen: React.FC<{
               ))}
             </div>
 
-            <div className="grid grid-cols-2 gap-2 max-h-[420px] overflow-y-auto">
+            <div className="grid grid-cols-3 gap-1.5 max-h-[460px] overflow-y-auto">
               {touchItems.length === 0 ? (
-                <div className="col-span-2 py-8 px-4 text-center border border-dashed border-slate-200 rounded-lg space-y-2.5">
+                <div className="col-span-3 py-8 px-4 text-center border border-dashed border-slate-200 rounded-lg space-y-2.5">
                   <p className="text-xs text-slate-500">
                     {t(
                       'لا توجد أصناف مسجلة في النظام بعد. أضف أصنافك الأولى للبدء بالبيع.',
@@ -1992,22 +1992,60 @@ export const PosInvoiceScreen: React.FC<{
                   const u = item.units[0];
                   const price = u.prices[currentMachine?.priceLevelId || 1] ?? u.prices[1] ?? 0;
                   const isKg = isKilogramUnit(u, item);
+                  const totalStock = round3(
+                    Object.values(item.stockByWarehouse || {}).reduce((s, v) => s + v, 0)
+                  );
+                  const inCartQty = round3(
+                    rawLines
+                      .filter((l) => l.itemId === item.id)
+                      .reduce((s, l) => s + l.qty, 0)
+                  );
                   return (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => requestAddItem(item, u.unitId)}
-                      className="p-2.5 text-start border border-slate-200 hover:border-blue-500 hover:bg-blue-50/40 rounded-lg transition-colors flex flex-col justify-between gap-1.5"
+                      className={`group relative aspect-square rounded-xl overflow-hidden text-start transition-all ${
+                        inCartQty > 0
+                          ? 'ring-2 ring-blue-600 shadow-sm'
+                          : 'border border-slate-200 hover:ring-2 hover:ring-blue-400'
+                      }`}
                     >
-                      <span className="text-xs font-semibold text-slate-900 line-clamp-2">
-                        {isAr ? item.nameAr : item.nameEn}
+                      {item.imageUrl ? (
+                        <img
+                          src={item.imageUrl}
+                          alt={isAr ? item.nameAr : item.nameEn}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-gradient-to-br from-blue-50 via-slate-100 to-indigo-100 flex items-center justify-center pb-6">
+                          <span className="text-xl font-bold text-blue-700/80 select-none">
+                            {(isAr ? item.nameAr : item.nameEn).trim().slice(0, 2) || '📦'}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Top-start Stock Pill */}
+                      <span className="absolute top-1.5 start-1.5 px-1.5 py-0.5 rounded-md bg-slate-900/75 text-white text-[9.5px] font-mono-num font-semibold flex items-center gap-0.5">
+                        {isKg && <Scale className="w-2.5 h-2.5 text-emerald-300" />}
+                        <span>{totalStock <= 0 ? t('نافد', 'Out') : totalStock}</span>
                       </span>
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono-num">
-                        <span className="flex items-center gap-1">
-                          <span>{isAr ? u.unitNameAr : u.unitNameEn}</span>
-                          {isKg && <Scale className="w-3 h-3 text-emerald-600" />}
+
+                      {/* Top-end Samsung Gallery Selection Count Badge */}
+                      {inCartQty > 0 && (
+                        <span className="absolute top-1.5 end-1.5 min-w-[20px] h-5 px-1.5 rounded-full bg-blue-600 text-white border border-white text-[10px] font-mono-num font-bold flex items-center justify-center shadow">
+                          {inCartQty}
                         </span>
-                        <span className="font-bold text-blue-700">{price}</span>
+                      )}
+
+                      {/* Bottom Dark Scrim Overlay */}
+                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/90 via-slate-900/60 to-transparent pt-5 pb-1.5 px-2">
+                        <div className="text-[11px] font-bold text-white truncate">
+                          {isAr ? item.nameAr : item.nameEn}
+                        </div>
+                        <div className="text-[10px] font-mono-num font-bold text-blue-200">
+                          {price} {currencyCode}
+                        </div>
                       </div>
                     </button>
                   );

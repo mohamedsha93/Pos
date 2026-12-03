@@ -64,8 +64,8 @@ class ReportsExpensesActivity : AppCompatActivity() {
     private fun loadReport(period: String) {
         lifecycleScope.launch {
             runCatching {
-                val rev = withContext(Dispatchers.IO) {
-                    repo.getRevenueReport(period)
+                val (rev, charts) = withContext(Dispatchers.IO) {
+                    repo.getRevenueReport(period) to repo.getSalesChartData(period)
                 }
                 val curr = session.getBranding()?.defaultCurrencyCode ?: "YER"
                 binding.tvRepSales.text =
@@ -78,6 +78,9 @@ class ReportsExpensesActivity : AppCompatActivity() {
                     "المخروجات والمرتبات (${rev.expenseCount}): ${String.format(Locale.US, "%,.2f %s", rev.expensesTotal, curr)}"
                 binding.tvRepNetProfit.text =
                     "صافي الربح المحاسبي: ${String.format(Locale.US, "%,.2f %s", rev.netProfit, curr)}"
+
+                binding.salesBarLineChart.setData(charts.points)
+                binding.salesBreakdownChart.setData(charts.paymentMix, charts.topItems)
             }
         }
     }

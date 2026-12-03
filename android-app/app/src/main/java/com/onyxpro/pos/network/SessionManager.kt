@@ -53,6 +53,18 @@ class SessionManager(context: Context) {
 
     fun getLanguage(): String = prefs.getString(KEY_LANG, "ar") ?: "ar"
 
+    fun saveThermalPrinter(address: String, name: String, widthMm: Int) {
+        prefs.edit()
+            .putString(KEY_PRINTER_MAC, address)
+            .putString(KEY_PRINTER_NAME, name)
+            .putInt(KEY_PRINTER_WIDTH, widthMm)
+            .apply()
+    }
+
+    fun getThermalPrinterMac(): String? = prefs.getString(KEY_PRINTER_MAC, null)
+    fun getThermalPrinterName(): String? = prefs.getString(KEY_PRINTER_NAME, null)
+    fun getThermalPaperWidthMm(): Int = prefs.getInt(KEY_PRINTER_WIDTH, 80)
+
     fun clearSession() {
         prefs.edit()
             .remove(KEY_TOKEN)
@@ -67,5 +79,8 @@ class SessionManager(context: Context) {
         private const val KEY_BRANDING = "store_branding"
         private const val KEY_CAPS = "user_capabilities"
         private const val KEY_LANG = "ui_language"
+        private const val KEY_PRINTER_MAC = "thermal_printer_mac"
+        private const val KEY_PRINTER_NAME = "thermal_printer_name"
+        private const val KEY_PRINTER_WIDTH = "thermal_printer_width_mm"
     }
 }

@@ -110,6 +110,7 @@ data class ItemDto(
     val reorderLevel: Double = 20.0,
     val totalStock: Double = 0.0,
     val stockStatus: String = "ok",
+    val imageUrl: String = "",
     val units: List<ItemUnitDto> = emptyList()
 )
 
@@ -144,7 +145,8 @@ data class CreateItemRequest(
     val initialStock: Double,
     val reorderLevel: Double,
     val isWeighted: Boolean,
-    val allowBelowCost: Boolean = false
+    val allowBelowCost: Boolean = false,
+    val imageUrl: String = ""
 )
 
 data class UpdateItemRequest(
@@ -152,6 +154,7 @@ data class UpdateItemRequest(
     val newWarehouseStock: Double? = null,
     val newReorderLevel: Double? = null,
     val newRetailPrice: Double? = null,
+    val newImageUrl: String? = null,
     val reason: String? = null
 )
 
@@ -194,6 +197,7 @@ data class SalesInvoiceDto(
     val status: String = "paid",
     val isPosted: Boolean = false,
     val printTemplate: String = "thermal",
+    val creditSettledAmount: Double = 0.0,
     val lines: List<InvoiceLineDto> = emptyList(),
     val payment: PaymentDetailsDto? = null
 )
@@ -409,4 +413,45 @@ data class CreateUserResponse(
     val ok: Boolean = false,
     val user: UserDto? = null,
     val error: String? = null
+)
+
+data class CreditReceiptDto(
+    val receiptNo: String = "",
+    val date: String = "",
+    val time: String = "",
+    val customerId: String = "",
+    val customerName: String = "",
+    val invoiceNo: String? = null,
+    val paymentMethod: String = "cash",
+    val amount: Double = 0.0,
+    val currencyCode: String = "YER",
+    val notes: String = "",
+    val userName: String = ""
+)
+
+data class SettleCreditRequest(
+    val customerId: String,
+    val invoiceNo: String? = null,
+    val amount: Double,
+    val paymentMethod: String = "cash",
+    val notes: String = ""
+)
+
+data class DailySalesPoint(
+    val label: String,
+    val sales: Double,
+    val returns: Double,
+    val net: Double
+)
+
+data class PaymentMixDto(
+    val cashTotal: Double = 0.0,
+    val creditTotal: Double = 0.0,
+    val cardTotal: Double = 0.0
+)
+
+data class SalesChartData(
+    val points: List<DailySalesPoint> = emptyList(),
+    val topItems: List<TopItemStatDto> = emptyList(),
+    val paymentMix: PaymentMixDto = PaymentMixDto()
 )

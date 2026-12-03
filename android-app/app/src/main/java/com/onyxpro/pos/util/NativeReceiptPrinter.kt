@@ -1,12 +1,15 @@
 package com.onyxpro.pos.util
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -16,76 +19,187 @@ import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.print.pdf.PrintedPdfDocument
-import com.onyxpro.pos.model.InvoiceLineDto
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.core.app.ActivityCompat
+import com.onyxpro.pos.model.CreditReceiptDto
 import com.onyxpro.pos.model.SalesInvoiceDto
 import com.onyxpro.pos.model.SalesReturnDto
 import com.onyxpro.pos.model.StoreBranding
+import com.onyxpro.pos.network.SessionManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.FileOutputStream
-import java.util.Locale
 
 object NativeReceiptPrinter {
+
     fun printSalesInvoice(context: Context, branding: StoreBranding?, invoice: SalesInvoiceDto) {
-        printDocument(
+        presentThermalPrintOptions(
             context = context,
-            jobName = "Invoice_${invoice.invoiceNo}",
-            title = "فاتورة مبيعات ضريبية مبسطة",
-            docNo = invoice.invoiceNo,
-            date = "${invoice.date}  ${invoice.time}",
-            cashier = invoice.userName,
-            customer = invoice.payment?.customerName ?: "عميل نقدي عام",
-            paymentMethod = when (invoice.payment?.method) {
-                "credit" -> "آجل"
-                "card" -> "بطاقة شبكة"
-                else -> "نقداً"
-            },
-            currency = invoice.currencyCode,
-            lines = invoice.lines,
-            grossTotal = invoice.grossTotal,
-            totalDiscount = invoice.totalDiscount,
-            vatTotal = invoice.vatTotal,
-            netTotal = invoice.netTotal,
-            branding = branding
+            jobName = "Thermal_Invoice_${invoice.invoiceNo}",
+            bitmapProvider = { widthMm ->
+                BluetoothThermalPrinter.renderSalesInvoiceBitmap(branding, invoice, widthMm)
+            }
         )
     }
 
     fun printSalesReturn(context: Context, branding: StoreBranding?, ret: SalesReturnDto) {
-        printDocument(
+        presentThermalPrintOptions(
             context = context,
-            jobName = "Return_${ret.returnNo}",
-            title = "إشعار دائن / مردود مبيعات",
-            docNo = ret.returnNo,
-            date = "${ret.date}  ${ret.time}",
-            cashier = ret.userName,
-            customer = ret.customerName ?: "عميل نقدي عام",
-            paymentMethod = if (ret.paymentMethod == "credit") "خصم من الذمة" else "مرتجع نقدي",
-            currency = ret.currencyCode,
-            lines = ret.lines,
-            grossTotal = ret.netTotal,
-            totalDiscount = 0.0,
-            vatTotal = ret.vatTotal,
-            netTotal = ret.netTotal,
-            branding = branding
+            jobName = "Thermal_Return_${ret.returnNo}",
+            bitmapProvider = { widthMm ->
+                BluetoothThermalPrinter.renderSalesReturnBitmap(branding, ret, widthMm)
+            }
         )
     }
 
-    private fun printDocument(
+    fun printCreditReceipt(context: Context, branding: StoreBranding?, receipt: CreditReceiptDto) {
+        presentThermalPrintOptions(
+            context = context,
+            jobName = "Thermal_Receipt_${receipt.receiptNo}",
+            bitmapProvider = { widthMm ->
+                BluetoothThermalPrinter.renderCreditReceiptBitmap(branding, receipt, widthMm)
+            }
+        )
+    }
+
+    private fun presentThermalPrintOptions(
         context: Context,
         jobName: String,
-        title: String,
-        docNo: String,
-        date: String,
-        cashier: String,
-        customer: String,
-        paymentMethod: String,
-        currency: String,
-        lines: List<InvoiceLineDto>,
-        grossTotal: Double,
-        totalDiscount: Double,
-        vatTotal: Double,
-        netTotal: Double,
-        branding: StoreBranding?
+        bitmapProvider: (widthMm: Int) -> Bitmap
+    ) {
+        val session = SessionManager(context)
+        val savedMac = session.getThermalPrinterMac()
+        val savedName = session.getThermalPrinterName()
+        val savedWidth = session.getThermalPaperWidthMm()
+
+        val options = mutableListOf<String>()
+        if (!savedMac.isNullOrBlank()) {
+            options.add("طباعة حرارية مباشرة (${savedName ?: savedMac} · ${savedWidth}mm)")
+        }
+        options.add("طباعة / معاينة حرارية PDF (80mm)")
+        options.add("طباعة / معاينة حرارية PDF (58mm)")
+        options.add("اختيار طابعة حرارية بلوتوث (ESC/POS)")
+
+        AlertDialog.Builder(context)
+            .setTitle("الطباعة الحرارية للفاتورة")
+            .setItems(options.toTypedArray()) { _, which ->
+                val chosen = options[which]
+                when {
+                    !savedMac.isNullOrBlank() && which == 0 -> {
+                        executeBluetoothPrint(context, savedMac, savedWidth, bitmapProvider)
+                    }
+                    chosen.contains("80mm") -> {
+                        printBitmapAsThermalPdf(context, jobName, 80, bitmapProvider(80))
+                    }
+                    chosen.contains("58mm") -> {
+                        printBitmapAsThermalPdf(context, jobName, 58, bitmapProvider(58))
+                    }
+                    else -> {
+                        showBluetoothPrinterPicker(context, session) { mac, widthMm ->
+                            executeBluetoothPrint(context, mac, widthMm, bitmapProvider)
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun showBluetoothPrinterPicker(
+        context: Context,
+        session: SessionManager,
+        onSelectedAndPrint: (mac: String, widthMm: Int) -> Unit
+    ) {
+        if (!BluetoothThermalPrinter.hasConnectPermission(context)) {
+            if (context is Activity && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ActivityCompat.requestPermissions(
+                    context,
+                    arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN),
+                    2044
+                )
+            }
+            Toast.makeText(context, "يرجى الموافقة على صلاحية البلوتوث ثم المحاولة مجدداً", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val printers = BluetoothThermalPrinter.getPairedPrinters(context)
+        if (printers.isEmpty()) {
+            AlertDialog.Builder(context)
+                .setTitle("لا توجد طابعات مقترنة")
+                .setMessage("يرجى إقران الطابعة الحرارية من إعدادات البلوتوث في الهاتف أولاً، أو استخدام الطباعة الحرارية PDF (80mm / 58mm).")
+                .setPositiveButton("حسناً", null)
+                .show()
+            return
+        }
+
+        val labels = printers.map { "${it.name} (${it.address})" }.toTypedArray()
+        AlertDialog.Builder(context)
+            .setTitle("اختر الطابعة الحرارية المقترنة")
+            .setItems(labels) { _, idx ->
+                val chosen = printers[idx]
+                AlertDialog.Builder(context)
+                    .setTitle("مقاس ورق الطابعة (${chosen.name})")
+                    .setItems(arrayOf("رول 80 مم (80mm)", "رول 58 مم (58mm)")) { _, wIdx ->
+                        val widthMm = if (wIdx == 1) 58 else 80
+                        session.saveThermalPrinter(chosen.address, chosen.name, widthMm)
+                        onSelectedAndPrint(chosen.address, widthMm)
+                    }
+                    .show()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun executeBluetoothPrint(
+        context: Context,
+        mac: String,
+        widthMm: Int,
+        bitmapProvider: (Int) -> Bitmap
+    ) {
+        Toast.makeText(context, "جارٍ إرسال الفاتورة للطابعة الحرارية...", Toast.LENGTH_SHORT).show()
+        CoroutineScope(Dispatchers.Main).launch {
+            val res = withContext(Dispatchers.IO) {
+                val bmp = bitmapProvider(widthMm)
+                BluetoothThermalPrinter.printBitmapOverBluetooth(context, mac, bmp)
+            }
+            res.onSuccess {
+                Toast.makeText(context, "تمت الطباعة الحرارية بنجاح", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    context,
+                    "تعذر الطباعة عبر البلوتوث: ${err.localizedMessage ?: "تأكد من تشغيل الطابعة"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun printBitmapAsThermalPdf(
+        context: Context,
+        jobName: String,
+        widthMm: Int,
+        receiptBitmap: Bitmap
     ) {
         val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+        val widthMils = if (widthMm <= 58) 2280 else 3150
+        val aspectHeightMils = ((receiptBitmap.height.toFloat() / receiptBitmap.width.coerceAtLeast(1)) * widthMils)
+            .toInt()
+            .coerceIn(3200, 18000)
+
+        val mediaSize = PrintAttributes.MediaSize(
+            "THERMAL_${widthMm}MM",
+            "Thermal ${widthMm}mm Roll",
+            widthMils,
+            aspectHeightMils
+        )
+        val attrs = PrintAttributes.Builder()
+            .setMediaSize(mediaSize)
+            .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+            .build()
+
         val adapter = object : PrintDocumentAdapter() {
             private var pdfDoc: PrintedPdfDocument? = null
 
@@ -116,23 +230,14 @@ object NativeReceiptPrinter {
             ) {
                 val doc = pdfDoc ?: return
                 val page: PdfDocument.Page = doc.startPage(0)
-                drawReceiptPage(
-                    canvas = page.canvas,
-                    pageWidth = page.info.pageWidth,
-                    title = title,
-                    docNo = docNo,
-                    date = date,
-                    cashier = cashier,
-                    customer = customer,
-                    paymentMethod = paymentMethod,
-                    currency = currency,
-                    lines = lines,
-                    grossTotal = grossTotal,
-                    totalDiscount = totalDiscount,
-                    vatTotal = vatTotal,
-                    netTotal = netTotal,
-                    branding = branding
-                )
+                val canvas: Canvas = page.canvas
+                canvas.drawColor(Color.WHITE)
+                val pageW = page.info.pageWidth
+                val pageH = page.info.pageHeight
+                val scale = pageW.toFloat() / receiptBitmap.width.coerceAtLeast(1)
+                val drawH = (receiptBitmap.height * scale).toInt().coerceAtMost(pageH)
+                val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(receiptBitmap, null, Rect(0, 0, pageW, drawH), paint)
                 doc.finishPage(page)
 
                 runCatching {
@@ -145,153 +250,6 @@ object NativeReceiptPrinter {
                 pdfDoc = null
             }
         }
-        printManager.print(jobName, adapter, PrintAttributes.Builder().build())
-    }
-
-    private fun drawReceiptPage(
-        canvas: Canvas,
-        pageWidth: Int,
-        title: String,
-        docNo: String,
-        date: String,
-        cashier: String,
-        customer: String,
-        paymentMethod: String,
-        currency: String,
-        lines: List<InvoiceLineDto>,
-        grossTotal: Double,
-        totalDiscount: Double,
-        vatTotal: Double,
-        netTotal: Double,
-        branding: StoreBranding?
-    ) {
-        val margin = 32f
-        val rightEdge = pageWidth - margin
-        val centerX = pageWidth / 2f
-        var y = 40f
-
-        val boldCenter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
-            textSize = 16f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
-        }
-        val regularCenter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.DKGRAY
-            textSize = 11f
-            textAlign = Paint.Align.CENTER
-        }
-        val textRight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
-            textSize = 11f
-            textAlign = Paint.Align.RIGHT
-        }
-        val textLeft = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
-            textSize = 11f
-            textAlign = Paint.Align.LEFT
-        }
-        val linePaint = Paint().apply {
-            color = Color.GRAY
-            strokeWidth = 1f
-        }
-
-        // Store Logo
-        ImageUtils.decodeLogoBitmap(branding?.companyLogoUrl)?.let { bmp ->
-            val logoSize = 54
-            val left = (centerX - logoSize / 2f).toInt()
-            val dest = Rect(left, y.toInt(), left + logoSize, y.toInt() + logoSize)
-            canvas.drawBitmap(bmp, null, dest, null)
-            y += logoSize + 14f
-        }
-
-        // Store Identity
-        canvas.drawText(branding?.companyNameAr ?: "أونكس برو ERP", centerX, y, boldCenter)
-        y += 18f
-        if (!branding?.companyTaglineAr.isNullOrBlank()) {
-            canvas.drawText(branding!!.companyTaglineAr, centerX, y, regularCenter)
-            y += 15f
-        }
-        if (!branding?.companyPhone.isNullOrBlank()) {
-            canvas.drawText("هاتف: ${branding!!.companyPhone}", centerX, y, regularCenter)
-            y += 15f
-        }
-        if (!branding?.companyTaxNumber.isNullOrBlank()) {
-            canvas.drawText("الرقم الضريبي: ${branding!!.companyTaxNumber}", centerX, y, regularCenter)
-            y += 15f
-        }
-
-        canvas.drawLine(margin, y, rightEdge, y, linePaint)
-        y += 18f
-
-        canvas.drawText(title, centerX, y, boldCenter.apply { textSize = 13f })
-        y += 18f
-        canvas.drawText("رقم المستند: $docNo", rightEdge, y, textRight)
-        canvas.drawText(date, margin, y, textLeft)
-        y += 16f
-        canvas.drawText("العميل: $customer", rightEdge, y, textRight)
-        canvas.drawText("الدفع: $paymentMethod", margin, y, textLeft)
-        y += 16f
-        canvas.drawText("الكاشير: $cashier", rightEdge, y, textRight)
-        y += 12f
-        canvas.drawLine(margin, y, rightEdge, y, linePaint)
-        y += 18f
-
-        // Table Header
-        canvas.drawText("الصنف (الكمية × السعر)", rightEdge, y, textRight.apply {
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        })
-        canvas.drawText("الإجمالي", margin, y, textLeft.apply {
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        })
-        y += 10f
-        canvas.drawLine(margin, y, rightEdge, y, linePaint)
-        y += 16f
-
-        textRight.typeface = Typeface.DEFAULT
-        textLeft.typeface = Typeface.DEFAULT
-
-        for (line in lines) {
-            val qtyStr = String.format(Locale.US, "%.3f", line.qty).trimEnd('0').trimEnd('.')
-            canvas.drawText("${line.itemNameAr} (${line.unitNameAr})", rightEdge, y, textRight)
-            canvas.drawText(String.format(Locale.US, "%.2f", line.lineTotalNet), margin, y, textLeft)
-            y += 14f
-            canvas.drawText(
-                "$qtyStr × ${String.format(Locale.US, "%.2f", line.unitPrice)}",
-                rightEdge,
-                y,
-                textRight.apply { textSize = 9.5f; color = Color.DKGRAY }
-            )
-            textRight.textSize = 11f
-            textRight.color = Color.BLACK
-            y += 16f
-        }
-
-        canvas.drawLine(margin, y, rightEdge, y, linePaint)
-        y += 18f
-        canvas.drawText("الإجمالي قبل الخصم:", rightEdge, y, textRight)
-        canvas.drawText(String.format(Locale.US, "%.2f %s", grossTotal, currency), margin, y, textLeft)
-        y += 16f
-        if (totalDiscount > 0.0) {
-            canvas.drawText("الخصم:", rightEdge, y, textRight)
-            canvas.drawText(String.format(Locale.US, "-%.2f %s", totalDiscount, currency), margin, y, textLeft)
-            y += 16f
-        }
-        if (vatTotal > 0.0) {
-            canvas.drawText("الضريبة:", rightEdge, y, textRight)
-            canvas.drawText(String.format(Locale.US, "%.2f %s", vatTotal, currency), margin, y, textLeft)
-            y += 16f
-        }
-
-        canvas.drawText("الصافي المطلوب:", rightEdge, y, textRight.apply {
-            textSize = 13f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        })
-        canvas.drawText(String.format(Locale.US, "%.2f %s", netTotal, currency), margin, y, textLeft.apply {
-            textSize = 13f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        })
-        y += 28f
-        canvas.drawText("شكراً لزيارتكم — طُبع من تطبيق الأندرويد الأصلي", centerX, y, regularCenter)
+        printManager.print(jobName, adapter, attrs)
     }
 }

@@ -41,6 +41,17 @@
     </LinearLayout>
 
     <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnSettleDoc"
+        android:layout_width="wrap_content"
+        android:layout_height="40dp"
+        android:layout_marginEnd="6dp"
+        android:backgroundTint="@color/emerald_700"
+        android:text="تسديد"
+        android:textColor="@color/white"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <com.google.android.material.button.MaterialButton
         android:id="@+id/btnPrintDoc"
         android:layout_width="wrap_content"
         android:layout_height="40dp"

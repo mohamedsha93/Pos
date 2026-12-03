@@ -6,7 +6,16 @@
     android:background="@drawable/bg_card_rounded"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:padding="12dp">
+    android:padding="10dp">
+
+    <ImageView
+        android:id="@+id/ivInvThumb"
+        android:layout_width="52dp"
+        android:layout_height="52dp"
+        android:layout_marginEnd="10dp"
+        android:background="@color/slate_100"
+        android:contentDescription="@string/inventory_mgt"
+        android:scaleType="centerCrop" />
 
     <LinearLayout
         android:layout_width="0dp"

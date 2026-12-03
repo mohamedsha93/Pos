@@ -32,11 +32,22 @@
     </LinearLayout>
 
     <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnSettleCredit"
+        android:layout_width="wrap_content"
+        android:layout_height="38dp"
+        android:layout_marginEnd="6dp"
+        android:backgroundTint="@color/emerald_700"
+        android:text="تسديد آجل"
+        android:textColor="@color/white"
+        android:textSize="11.5sp"
+        android:visibility="gone" />
+
+    <com.google.android.material.button.MaterialButton
         android:id="@+id/btnEditCustomer"
         style="@style/Widget.Material3.Button.OutlinedButton"
         android:layout_width="wrap_content"
         android:layout_height="38dp"
         android:text="تعديل"
         android:textColor="@color/blue_700"
-        android:textSize="12sp" />
+        android:textSize="11.5sp" />
 </LinearLayout>

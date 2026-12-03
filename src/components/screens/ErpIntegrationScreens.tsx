@@ -7,6 +7,7 @@ import {
   CreditCard,
   Edit3,
   FileSpreadsheet,
+  Image as ImageIcon,
   Layers,
   Package,
   Plus,
@@ -2324,6 +2325,73 @@ export const ErpInventoryPricingPromosScreen: React.FC = () => {
                     }
                     className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono-num"
                   />
+                </div>
+              </div>
+
+              {/* Item Photo Upload (Samsung Gallery Style POS Display) */}
+              <div className="flex flex-wrap items-center gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs">
+                <div className="w-16 h-16 rounded-xl border border-slate-300 bg-white overflow-hidden flex items-center justify-center shrink-0">
+                  {itemForm.imageUrl ? (
+                    <img
+                      src={itemForm.imageUrl}
+                      alt={itemForm.nameAr || 'Item'}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <ImageIcon className="w-6 h-6 text-slate-400" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-[200px] space-y-1.5">
+                  <div className="font-semibold text-slate-700">
+                    {t('صورة الصنف (تُعرض في معرض صور فاتورة المبيعات)', 'Item Photo (Shown in POS Gallery Grid)')}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-lg cursor-pointer font-semibold">
+                      {t('اختيار صورة من الجهاز', 'Choose Image')}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            const img = new Image();
+                            img.onload = () => {
+                              const maxDim = 360;
+                              const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+                              const canvas = document.createElement('canvas');
+                              canvas.width = Math.max(1, Math.round(img.width * scale));
+                              canvas.height = Math.max(1, Math.round(img.height * scale));
+                              const ctx = canvas.getContext('2d');
+                              if (ctx) {
+                                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                                setItemForm((prev) => ({
+                                  ...prev,
+                                  imageUrl: canvas.toDataURL('image/png'),
+                                }));
+                              }
+                            };
+                            if (typeof reader.result === 'string') {
+                              img.src = reader.result;
+                            }
+                          };
+                          reader.readAsDataURL(file);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {itemForm.imageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setItemForm((prev) => ({ ...prev, imageUrl: '' }))}
+                        className="px-3 py-1.5 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-lg font-medium"
+                      >
+                        {t('حذف الصورة', 'Remove Photo')}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 

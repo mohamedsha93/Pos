@@ -234,9 +234,9 @@ class LocalPosRepository(context: Context) {
         val db = dbHelper.readableDatabase
         val cleanQ = query?.trim().orEmpty()
         val sql = if (cleanQ.isEmpty()) {
-            "SELECT id, name_ar, name_en, cost, retail_price, unit_id, unit_name_ar, unit_name_en, factor, barcode, stock, reorder_level, is_weighted, vat_rate_pct FROM items ORDER BY created_at DESC"
+            "SELECT id, name_ar, name_en, cost, retail_price, unit_id, unit_name_ar, unit_name_en, factor, barcode, stock, reorder_level, is_weighted, vat_rate_pct, image_url FROM items ORDER BY created_at DESC"
         } else {
-            "SELECT id, name_ar, name_en, cost, retail_price, unit_id, unit_name_ar, unit_name_en, factor, barcode, stock, reorder_level, is_weighted, vat_rate_pct FROM items WHERE LOWER(id) LIKE ? OR LOWER(name_ar) LIKE ? OR LOWER(barcode) LIKE ? ORDER BY created_at DESC"
+            "SELECT id, name_ar, name_en, cost, retail_price, unit_id, unit_name_ar, unit_name_en, factor, barcode, stock, reorder_level, is_weighted, vat_rate_pct, image_url FROM items WHERE LOWER(id) LIKE ? OR LOWER(name_ar) LIKE ? OR LOWER(barcode) LIKE ? ORDER BY created_at DESC"
         }
         val args = if (cleanQ.isEmpty()) null else {
             val pat = "%${cleanQ.lowercase(Locale.US)}%"
@@ -279,6 +279,7 @@ class LocalPosRepository(context: Context) {
                         reorderLevel = reorder,
                         totalStock = stock,
                         stockStatus = status,
+                        imageUrl = c.optString(14).orEmpty(),
                         units = listOf(unit)
                     )
                 )
@@ -327,6 +328,7 @@ class LocalPosRepository(context: Context) {
             val stock = round3(max(0.0, req.initialStock))
             val reorder = round3(max(0.0, req.reorderLevel))
 
+            val cleanImg = req.imageUrl.trim().let { if (it.startsWith("data:image/")) it else "" }
             val cv = ContentValues().apply {
                 put("id", itemId)
                 put("name_ar", nameAr)
@@ -342,6 +344,7 @@ class LocalPosRepository(context: Context) {
                 put("reorder_level", reorder)
                 put("is_weighted", if (req.isWeighted) 1 else 0)
                 put("vat_rate_pct", 0.0)
+                put("image_url", cleanImg)
                 put("created_at", "${todayDate()} ${nowTime()}")
             }
             db.insertOrThrow("items", null, cv)
@@ -360,6 +363,12 @@ class LocalPosRepository(context: Context) {
         req.newRetailPrice?.let { if (it > 0) cv.put("retail_price", round2(it)) }
         req.newWarehouseStock?.let { cv.put("stock", round3(max(0.0, it))) }
         req.newReorderLevel?.let { cv.put("reorder_level", round3(max(0.0, it))) }
+        req.newImageUrl?.let { img ->
+            val trimmed = img.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("data:image/")) {
+                cv.put("image_url", trimmed)
+            }
+        }
         if (cv.size() > 0) {
             val rows = db.update("items", cv, "id = ?", arrayOf(itemId))
             if (rows == 0) return RepoResult.Error("الصنف غير موجود")
@@ -553,9 +562,9 @@ class LocalPosRepository(context: Context) {
         val db = dbHelper.readableDatabase
         val cleanQ = query?.trim().orEmpty()
         val sql = if (cleanQ.isEmpty()) {
-            "SELECT invoice_no, date, time, user_name, payment_method, customer_id, customer_name, customer_mobile, currency_code, total_qty, gross_total, total_discount, vat_total, net_total FROM invoices ORDER BY date DESC, time DESC"
+            "SELECT invoice_no, date, time, user_name, payment_method, customer_id, customer_name, customer_mobile, currency_code, total_qty, gross_total, total_discount, vat_total, net_total, credit_settled_amount FROM invoices ORDER BY date DESC, time DESC"
         } else {
-            "SELECT invoice_no, date, time, user_name, payment_method, customer_id, customer_name, customer_mobile, currency_code, total_qty, gross_total, total_discount, vat_total, net_total FROM invoices WHERE LOWER(invoice_no) LIKE ? OR LOWER(COALESCE(customer_name, '')) LIKE ? ORDER BY date DESC, time DESC"
+            "SELECT invoice_no, date, time, user_name, payment_method, customer_id, customer_name, customer_mobile, currency_code, total_qty, gross_total, total_discount, vat_total, net_total, credit_settled_amount FROM invoices WHERE LOWER(invoice_no) LIKE ? OR LOWER(COALESCE(customer_name, '')) LIKE ? ORDER BY date DESC, time DESC"
         }
         val args = if (cleanQ.isEmpty()) null else {
             val pat = "%${cleanQ.lowercase(Locale.US)}%"
@@ -588,6 +597,9 @@ class LocalPosRepository(context: Context) {
                         )
                     }
                 }
+                val method = c.getString(4)
+                val netTotal = c.getDouble(13)
+                val settled = c.getDouble(14)
                 list.add(
                     SalesInvoiceDto(
                         invoiceNo = invNo,
@@ -599,14 +611,15 @@ class LocalPosRepository(context: Context) {
                         grossTotal = c.getDouble(10),
                         totalDiscount = c.getDouble(11),
                         vatTotal = c.getDouble(12),
-                        netTotal = c.getDouble(13),
+                        netTotal = netTotal,
+                        creditSettledAmount = settled,
                         lines = lines,
                         payment = PaymentDetailsDto(
-                            method = c.getString(4),
+                            method = method,
                             customerId = c.optString(5),
                             customerName = c.optString(6),
                             customerMobile = c.optString(7),
-                            totalPaid = c.getDouble(13)
+                            totalPaid = if (method == "credit") settled else netTotal
                         )
                     )
                 )
@@ -887,6 +900,168 @@ class LocalPosRepository(context: Context) {
         return RepoResult.Success(getCustomers().first { it.id == customerId })
     }
 
+    fun getCustomerUnpaidCreditInvoices(customerId: String): List<SalesInvoiceDto> {
+        return getInvoices().filter {
+            it.payment?.method == "credit" &&
+                it.payment.customerId == customerId &&
+                round2(it.netTotal - it.creditSettledAmount) > 0.0
+        }.sortedWith(compareBy({ it.date }, { it.time }))
+    }
+
+    fun getCreditReceipts(customerId: String? = null): List<CreditReceiptDto> {
+        val db = dbHelper.readableDatabase
+        val sql = if (customerId.isNullOrBlank()) {
+            "SELECT receipt_no, date, time, customer_id, customer_name, invoice_no, payment_method, amount, currency_code, notes, user_name FROM credit_receipts ORDER BY date DESC, time DESC"
+        } else {
+            "SELECT receipt_no, date, time, customer_id, customer_name, invoice_no, payment_method, amount, currency_code, notes, user_name FROM credit_receipts WHERE customer_id = ? ORDER BY date DESC, time DESC"
+        }
+        val args = if (customerId.isNullOrBlank()) null else arrayOf(customerId)
+        val list = mutableListOf<CreditReceiptDto>()
+        db.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    CreditReceiptDto(
+                        receiptNo = c.getString(0),
+                        date = c.getString(1),
+                        time = c.getString(2),
+                        customerId = c.getString(3),
+                        customerName = c.getString(4),
+                        invoiceNo = c.optString(5),
+                        paymentMethod = c.getString(6),
+                        amount = c.getDouble(7),
+                        currencyCode = c.getString(8),
+                        notes = c.getString(9),
+                        userName = c.getString(10)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun settleCustomerCredit(actor: UserDto?, req: SettleCreditRequest): RepoResult<CreditReceiptDto> {
+        if (actor == null) return RepoResult.Error("يرجى تسجيل الدخول أولاً")
+        val amount = round2(req.amount)
+        if (amount <= 0.0) return RepoResult.Error("يرجى إدخال مبلغ سداد أكبر من صفر")
+
+        val branding = getBranding()
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            var customerName = ""
+            var currentBalance = 0.0
+            db.rawQuery(
+                "SELECT name_ar, current_balance FROM customers WHERE id = ?",
+                arrayOf(req.customerId)
+            ).use { cc ->
+                if (!cc.moveToFirst()) return RepoResult.Error("العميل غير موجود")
+                customerName = cc.getString(0)
+                currentBalance = round2(cc.getDouble(1))
+            }
+
+            if (currentBalance <= 0.0) {
+                return RepoResult.Error("لا يوجد رصيد آجل مستحق على العميل ($customerName)")
+            }
+
+            if (!req.invoiceNo.isNullOrBlank()) {
+                var netTotal = 0.0
+                var settled = 0.0
+                db.rawQuery(
+                    "SELECT net_total, credit_settled_amount FROM invoices WHERE invoice_no = ? AND customer_id = ? AND payment_method = 'credit'",
+                    arrayOf(req.invoiceNo, req.customerId)
+                ).use { ic ->
+                    if (!ic.moveToFirst()) return RepoResult.Error("الفاتورة الآجلة المحددة غير موجودة لهذا العميل")
+                    netTotal = ic.getDouble(0)
+                    settled = ic.getDouble(1)
+                }
+                val rem = round2(netTotal - settled)
+                if (rem <= 0.0) return RepoResult.Error("تم تسديد هذه الفاتورة بالكامل مسبقاً")
+                if (amount > rem + 0.01) {
+                    return RepoResult.Error("المبلغ ($amount) أكبر من المتبقي على الفاتورة ($rem)")
+                }
+                db.execSQL(
+                    "UPDATE invoices SET credit_settled_amount = ROUND(credit_settled_amount + ?, 2) WHERE invoice_no = ?",
+                    arrayOf(amount, req.invoiceNo)
+                )
+            } else {
+                if (amount > currentBalance + 0.01) {
+                    return RepoResult.Error("المبلغ ($amount) أكبر من إجمالي رصيد العميل ($currentBalance)")
+                }
+                // Allocate FIFO across unpaid credit invoices of this customer
+                var left = amount
+                val targets = mutableListOf<Pair<String, Double>>()
+                db.rawQuery(
+                    "SELECT invoice_no, net_total, credit_settled_amount FROM invoices WHERE customer_id = ? AND payment_method = 'credit' AND ROUND(net_total - credit_settled_amount, 2) > 0 ORDER BY date ASC, time ASC",
+                    arrayOf(req.customerId)
+                ).use { lc ->
+                    while (lc.moveToNext() && left > 0.001) {
+                        val invNo = lc.getString(0)
+                        val rem = round2(lc.getDouble(1) - lc.getDouble(2))
+                        if (rem > 0.0) {
+                            val alloc = round2(kotlin.math.min(left, rem))
+                            targets.add(invNo to alloc)
+                            left = round2(left - alloc)
+                        }
+                    }
+                }
+                for ((invNo, alloc) in targets) {
+                    db.execSQL(
+                        "UPDATE invoices SET credit_settled_amount = ROUND(credit_settled_amount + ?, 2) WHERE invoice_no = ?",
+                        arrayOf(alloc, invNo)
+                    )
+                }
+            }
+
+            val nextBal = round2(max(0.0, currentBalance - amount))
+            val custCv = ContentValues().apply { put("current_balance", nextBal) }
+            db.update("customers", custCv, "id = ?", arrayOf(req.customerId))
+
+            val seq = nextSeq(db, "credit_receipt")
+            val receiptNo = "RCV-${seq.toString().padStart(5, '0')}"
+            val date = todayDate()
+            val time = nowTime()
+            val method = if (req.paymentMethod == "bank" || req.paymentMethod == "card") "bank" else "cash"
+            val notes = req.notes.trim().ifEmpty {
+                if (!req.invoiceNo.isNullOrBlank()) "تسديد فاتورة آجلة #${req.invoiceNo}" else "سداد دفعة من الحساب الآجل"
+            }
+
+            val rcv = ContentValues().apply {
+                put("receipt_no", receiptNo)
+                put("date", date)
+                put("time", time)
+                put("customer_id", req.customerId)
+                put("customer_name", customerName)
+                put("invoice_no", req.invoiceNo)
+                put("payment_method", method)
+                put("amount", amount)
+                put("currency_code", branding.defaultCurrencyCode)
+                put("notes", notes)
+                put("user_id", actor.id)
+                put("user_name", actor.nameAr)
+            }
+            db.insertOrThrow("credit_receipts", null, rcv)
+            db.setTransactionSuccessful()
+
+            return RepoResult.Success(
+                CreditReceiptDto(
+                    receiptNo = receiptNo,
+                    date = date,
+                    time = time,
+                    customerId = req.customerId,
+                    customerName = customerName,
+                    invoiceNo = req.invoiceNo,
+                    paymentMethod = method,
+                    amount = amount,
+                    currencyCode = branding.defaultCurrencyCode,
+                    notes = notes,
+                    userName = actor.nameAr
+                )
+            )
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun getExpenseAccounts(): List<AccountDto> = listOf(
         AccountDto("5211010001", "رواتب وأجور الموظفين", "Employee Salaries", "expense"),
         AccountDto("5211010002", "إيجارات المعارض والمخازن", "Rent Expense", "expense"),
@@ -1090,6 +1265,93 @@ class LocalPosRepository(context: Context) {
                 start to fmt.format(cal.time)
             }
         }
+    }
+
+    fun getSalesChartData(period: String): SalesChartData {
+        val db = dbHelper.readableDatabase
+        val (fromDate, toDate) = periodBounds(period)
+        val byBucket = linkedMapOf<String, Pair<Double, Double>>() // bucket -> (sales, returns)
+        val groupByMonth = period == "year"
+
+        db.rawQuery(
+            "SELECT date, COALESCE(SUM(net_total), 0) FROM invoices WHERE date >= ? AND date <= ? GROUP BY date ORDER BY date ASC",
+            arrayOf(fromDate, toDate)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val rawDate = c.getString(0)
+                val key = if (groupByMonth && rawDate.length >= 7) rawDate.substring(0, 7) else rawDate.takeLast(5)
+                val prev = byBucket[key] ?: (0.0 to 0.0)
+                byBucket[key] = round2(prev.first + c.getDouble(1)) to prev.second
+            }
+        }
+
+        db.rawQuery(
+            "SELECT date, COALESCE(SUM(net_total), 0) FROM sales_returns WHERE date >= ? AND date <= ? GROUP BY date ORDER BY date ASC",
+            arrayOf(fromDate, toDate)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val rawDate = c.getString(0)
+                val key = if (groupByMonth && rawDate.length >= 7) rawDate.substring(0, 7) else rawDate.takeLast(5)
+                val prev = byBucket[key] ?: (0.0 to 0.0)
+                byBucket[key] = prev.first to round2(prev.second + c.getDouble(1))
+            }
+        }
+
+        val points = byBucket.entries.map { (label, pair) ->
+            DailySalesPoint(
+                label = label,
+                sales = pair.first,
+                returns = pair.second,
+                net = round2(max(0.0, pair.first - pair.second))
+            )
+        }
+
+        val topItems = mutableListOf<TopItemStatDto>()
+        db.rawQuery(
+            """
+            SELECT il.item_id, il.item_name_ar, COALESCE(SUM(il.qty), 0) AS total_q, COALESCE(SUM(il.line_total_net), 0) AS total_rev
+            FROM invoice_lines il
+            INNER JOIN invoices i ON il.invoice_no = i.invoice_no
+            WHERE i.date >= ? AND i.date <= ?
+            GROUP BY il.item_id, il.item_name_ar
+            ORDER BY total_rev DESC
+            LIMIT 5
+            """.trimIndent(),
+            arrayOf(fromDate, toDate)
+        ).use { c ->
+            while (c.moveToNext()) {
+                topItems.add(
+                    TopItemStatDto(
+                        itemId = c.getString(0),
+                        itemName = c.getString(1),
+                        qty = round3(c.getDouble(2)),
+                        revenue = round2(c.getDouble(3))
+                    )
+                )
+            }
+        }
+
+        var cashTotal = 0.0
+        var creditTotal = 0.0
+        var cardTotal = 0.0
+        db.rawQuery(
+            "SELECT payment_method, COALESCE(SUM(net_total), 0) FROM invoices WHERE date >= ? AND date <= ? GROUP BY payment_method",
+            arrayOf(fromDate, toDate)
+        ).use { c ->
+            while (c.moveToNext()) {
+                when (c.getString(0)) {
+                    "credit" -> creditTotal = round2(c.getDouble(1))
+                    "card" -> cardTotal = round2(c.getDouble(1))
+                    else -> cashTotal = round2(c.getDouble(1))
+                }
+            }
+        }
+
+        return SalesChartData(
+            points = points,
+            topItems = topItems,
+            paymentMix = PaymentMixDto(cashTotal, creditTotal, cardTotal)
+        )
     }
 
     fun getUsers(actor: UserDto?): RepoResult<List<UserDto>> {

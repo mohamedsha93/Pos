@@ -77,6 +77,7 @@ class PosSqliteHelper private constructor(context: Context) :
                 reorder_level REAL NOT NULL DEFAULT 10,
                 is_weighted INTEGER NOT NULL DEFAULT 0,
                 vat_rate_pct REAL NOT NULL DEFAULT 0,
+                image_url TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             )
             """.trimIndent()
@@ -116,6 +117,7 @@ class PosSqliteHelper private constructor(context: Context) :
                 total_discount REAL NOT NULL DEFAULT 0,
                 vat_total REAL NOT NULL DEFAULT 0,
                 net_total REAL NOT NULL DEFAULT 0,
+                credit_settled_amount REAL NOT NULL DEFAULT 0,
                 notes TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
@@ -213,11 +215,54 @@ class PosSqliteHelper private constructor(context: Context) :
             """.trimIndent()
         )
 
+        db.execSQL(
+            """
+            CREATE TABLE credit_receipts (
+                receipt_no TEXT PRIMARY KEY,
+                date TEXT NOT NULL,
+                time TEXT NOT NULL,
+                customer_id TEXT NOT NULL,
+                customer_name TEXT NOT NULL,
+                invoice_no TEXT,
+                payment_method TEXT NOT NULL DEFAULT 'cash',
+                amount REAL NOT NULL DEFAULT 0,
+                currency_code TEXT NOT NULL DEFAULT 'YER',
+                notes TEXT NOT NULL DEFAULT '',
+                user_id TEXT NOT NULL,
+                user_name TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+
         seedInitialSystemState(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Future migrations handled cleanly without losing user data
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE items ADD COLUMN image_url TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE invoices ADD COLUMN credit_settled_amount REAL NOT NULL DEFAULT 0") }
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS credit_receipts (
+                    receipt_no TEXT PRIMARY KEY,
+                    date TEXT NOT NULL,
+                    time TEXT NOT NULL,
+                    customer_id TEXT NOT NULL,
+                    customer_name TEXT NOT NULL,
+                    invoice_no TEXT,
+                    payment_method TEXT NOT NULL DEFAULT 'cash',
+                    amount REAL NOT NULL DEFAULT 0,
+                    currency_code TEXT NOT NULL DEFAULT 'YER',
+                    notes TEXT NOT NULL DEFAULT '',
+                    user_id TEXT NOT NULL,
+                    user_name TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                "INSERT OR IGNORE INTO app_sequences(seq_key, next_val) VALUES('credit_receipt', 1)"
+            )
+        }
     }
 
     private fun seedInitialSystemState(db: SQLiteDatabase) {
@@ -246,7 +291,7 @@ class PosSqliteHelper private constructor(context: Context) :
         // Fresh install includes System Admin account (ID: 1, Password: 123) and zero items/invoices/customers
         insertSeedUser(db, "1", "مدير النظام", "System Administrator", "123", "general")
 
-        listOf("invoice", "return", "voucher", "customer", "item", "user").forEach { key ->
+        listOf("invoice", "return", "voucher", "credit_receipt", "customer", "item", "user").forEach { key ->
             val start = when (key) {
                 "customer" -> 10001L
                 "user" -> 2L
@@ -286,7 +331,7 @@ class PosSqliteHelper private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "onyx_pos_offline.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
 
         @Volatile
         private var instance: PosSqliteHelper? = null
