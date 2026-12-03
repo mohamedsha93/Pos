@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">أونكس برو نقاط البيع</string>
+    <string name="app_subtitle">نظام نقاط البيع والمحاسبة V2</string>
+    <string name="login_title">تسجيل الدخول للنظام</string>
+    <string name="server_url_hint">رابط السيرفر</string>
+    <string name="unit_hint">الوحدة المحاسبية</string>
+    <string name="user_id_hint">رقم المستخدم</string>
+    <string name="password_hint">كلمة السر</string>
+    <string name="sign_in">دخول للنظام</string>
+    <string name="logout">تسجيل خروج</string>
+    <string name="sales_pos">فاتورة المبيعات</string>
+    <string name="sales_return">مردود المبيعات</string>
+    <string name="invoices_history">حركة الفواتير</string>
+    <string name="inventory_mgt">المخزون والتكاليف</string>
+    <string name="customers_mgt">العملاء</string>
+    <string name="reports_expenses">التقارير والمخروجات</string>
+    <string name="store_branding">اسم المتجر والشعار</string>
+    <string name="users_mgt">المستخدمون والصلاحيات</string>
+</resources>
